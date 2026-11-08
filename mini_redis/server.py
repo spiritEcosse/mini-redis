@@ -1,10 +1,12 @@
-"""TCP server: accepts connections and logs what it receives (step 1)."""
+"""TCP server: accepts connections, runs the commands clients send, and replies."""
 
 import asyncio
 import contextlib
 import functools
 import logging
+import reprlib
 
+from mini_redis.commands import execute
 from mini_redis.exceptions import ProtocolError
 from mini_redis.parser import read_command
 
@@ -42,7 +44,10 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     peer = writer.get_extra_info("peername")
     async with closing(writer):
         while (command := await read_command(reader)) is not None:
-            logger.info("command from %s: %r", peer, command)
+            logger.info("command from %s: %s", peer, reprlib.repr(command))
+            if command:  # `*0` is an empty command, which Redis silently ignores
+                writer.write(execute(command))
+                await writer.drain()
 
 async def serve_forever(host: str = HOST, port: int = PORT) -> None:
     server = await asyncio.start_server(handle_client, host, port)
