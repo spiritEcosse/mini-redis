@@ -5,9 +5,11 @@ import contextlib
 import functools
 import logging
 
+from mini_redis.exceptions import ProtocolError
+from mini_redis.parser import read_command
+
 HOST = "127.0.0.1"
 PORT = 6380
-READ_CHUNK_SIZE = 4096
 
 logger = logging.getLogger("mini_redis")
 
@@ -29,6 +31,8 @@ def log_connection(handler):
             await handler(reader, writer)
         except ConnectionError as error:
             logger.warning("connection error %s: %s", peer, error)
+        except ProtocolError as exc:
+            logger.warning("protocol error from %s: %s", peer, exc)
         finally:
             logger.info("client disconnected: %s", peer)
     return wrapper
@@ -37,8 +41,8 @@ def log_connection(handler):
 async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     peer = writer.get_extra_info("peername")
     async with closing(writer):
-        while data := await reader.read(READ_CHUNK_SIZE):
-            logger.info("received from %s: %r", peer, data)
+        while (command := await read_command(reader)) is not None:
+            logger.info("command from %s: %r", peer, command)
 
 async def serve_forever(host: str = HOST, port: int = PORT) -> None:
     server = await asyncio.start_server(handle_client, host, port)

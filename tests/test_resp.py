@@ -35,6 +35,10 @@ def test_error_reply(message, kwargs, expected):
         (42, b":42\r\n"),
         (-2, b":-2\r\n"),
         (9223372036854775807, b":9223372036854775807\r\n"),
+        # bool is an int subclass, so `integer(key_existed)` type-checks but
+        # str(True) would send the invalid reply ":True"
+        (True, b":1\r\n"),
+        (False, b":0\r\n"),
     ],
 )
 def test_integer(number, expected):

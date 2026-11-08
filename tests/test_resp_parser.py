@@ -1,0 +1,105 @@
+import asyncio
+
+import pytest
+
+from mini_redis import parser
+from mini_redis.exceptions import ProtocolError
+from mini_redis.parser import read_command
+
+
+async def read_commands(data: bytes) -> list[list[bytes]]:
+    """Feed data to a fresh reader, close it, and read commands until EOF."""
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.feed_eof()
+    commands = []
+    while (command := await read_command(reader)) is not None:
+        commands.append(command)
+    return commands
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (b"*1\r\n$4\r\nPING\r\n", [[b"PING"]]),
+        (b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n", [[b"SET", b"k", b"v"]]),
+        (b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$0\r\n\r\n", [[b"SET", b"k", b""]]),
+        # payload is read by length, so CRLF and NUL inside it are data
+        (b"*2\r\n$3\r\nGET\r\n$6\r\na\r\nb\x00c\r\n", [[b"GET", b"a\r\nb\x00c"]]),
+        # pipelining: two commands arrive in one chunk
+        (b"*1\r\n$4\r\nPING\r\n*1\r\n$4\r\nPING\r\n", [[b"PING"], [b"PING"]]),
+        (b"*0\r\n", [[]]),
+        (b"", []),
+    ],
+)
+async def test_reads_complete_commands(data, expected):
+    assert await read_commands(data) == expected
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (b"*1\r\n", []),
+        (b"*1\r\n$4\r\nPI", []),
+        (b"*2\r\n$3\r\nGET\r\n$5\r\nab", []),
+        # a full command followed by a cut-off one still yields the full one
+        (b"*1\r\n$4\r\nPING\r\n*1\r\n$4\r\nPI", [[b"PING"]]),
+    ],
+)
+async def test_disconnect_mid_command_is_treated_as_end_of_stream(data, expected):
+    assert await read_commands(data) == expected
+
+
+async def test_command_delivered_one_byte_at_a_time():
+    data = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n"
+    reader = asyncio.StreamReader()
+    task = asyncio.create_task(read_command(reader))
+    for index in range(len(data)):
+        await asyncio.sleep(0)
+        reader.feed_data(data[index : index + 1])
+
+    assert await task == [b"SET", b"k", b"v"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"hello\r\n",  # inline commands are not supported
+        b"*x\r\n",
+        b"*+1\r\n",  # int() would accept this, the protocol does not
+        b"*-1\r\n",
+        b"*99999999\r\n",  # more arguments than the limit
+        b"*1\r\n:4\r\n",  # element is not a bulk string
+        b"*1\r\n$x\r\n",
+        b"*1\r\n$-1\r\n",
+        b"*1\r\n$999999999999\r\n",  # bigger than the bulk limit
+        b"*1\r\n$3\r\nabcde\r\n",  # payload not followed by CRLF
+        b"*" + b"1" * 70_000,  # header line never ends
+    ],
+)
+async def test_malformed_input_raises_protocol_error(data):
+    with pytest.raises(ProtocolError):
+        await read_commands(data)
+
+
+async def test_command_exactly_at_the_size_limit_is_accepted(monkeypatch):
+    monkeypatch.setattr(parser, "MAX_COMMAND_BYTES", 10)
+    data = b"*2\r\n$5\r\naaaaa\r\n$5\r\nbbbbb\r\n"  # 5 + 5 == 10
+
+    assert await read_commands(data) == [[b"aaaaa", b"bbbbb"]]
+
+
+async def test_arguments_adding_up_past_the_size_limit_are_rejected(monkeypatch):
+    monkeypatch.setattr(parser, "MAX_COMMAND_BYTES", 10)
+    data = b"*2\r\n$6\r\naaaaaa\r\n$5\r\nbbbbb\r\n"  # 6 + 5 == 11
+
+    with pytest.raises(ProtocolError):
+        await read_commands(data)
+
+
+async def test_oversized_value_is_rejected_before_its_payload_is_read(monkeypatch):
+    monkeypatch.setattr(parser, "MAX_COMMAND_BYTES", 10)
+    # no payload follows the header: if the parser tried to read it, the stream
+    # would end first and read_command would return None instead of raising
+    with pytest.raises(ProtocolError):
+        await read_commands(b"*1\r\n$11\r\n")
