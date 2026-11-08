@@ -1,0 +1,63 @@
+"""Drive the real redis-cli binary against the server (skipped if it is not installed)."""
+
+import asyncio
+import shutil
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("redis-cli") is None, reason="redis-cli is not installed"
+)
+
+TIMEOUT_SECONDS = 5
+
+
+async def redis_cli(port: int, *arguments: str, stdin: bytes | None = None) -> str:
+    """Run redis-cli once and return what it printed (stdout and stderr together)."""
+    process = await asyncio.create_subprocess_exec(
+        "redis-cli",
+        "-p",
+        str(port),
+        *arguments,
+        stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        async with asyncio.timeout(TIMEOUT_SECONDS):
+            output, _ = await process.communicate(stdin)
+    finally:
+        if process.returncode is None:  # timed out: don't leave a hung client behind
+            process.kill()
+            await process.wait()
+    return output.decode()
+
+
+async def test_ping(server_port):
+    assert await redis_cli(server_port, "ping") == "PONG\n"
+
+
+async def test_ping_with_a_message(server_port):
+    assert await redis_cli(server_port, "ping", "hello") == "hello\n"
+
+
+# Note: when its output is not a terminal, redis-cli prints a blank line after an
+# error reply. Real Redis gives the same bytes, so the expectations below include it.
+
+
+async def test_unknown_command_prints_the_servers_error(server_port):
+    output = await redis_cli(server_port, "foo", "a")
+
+    assert output == "ERR unknown command 'foo', with args beginning with: 'a' \n\n"
+
+
+async def test_wrong_number_of_arguments_prints_the_servers_error(server_port):
+    output = await redis_cli(server_port, "ping", "a", "b")
+
+    assert output == "ERR wrong number of arguments for 'ping' command\n\n"
+
+
+async def test_several_commands_over_one_connection(server_port):
+    output = await redis_cli(server_port, stdin=b"ping\nping hi\nfoo\n")
+
+    assert output == "PONG\nhi\nERR unknown command 'foo'\n\n"

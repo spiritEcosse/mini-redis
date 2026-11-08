@@ -1,5 +1,8 @@
 import asyncio
 
+from mini_redis import commands
+from mini_redis.commands import Command
+
 HOST = "127.0.0.1"
 TIMEOUT_SECONDS = 2
 PING = b"*1\r\n$4\r\nPING\r\n"
@@ -39,6 +42,25 @@ async def test_unknown_command_gets_an_error_and_the_connection_stays_usable(ser
     foo = b"*1\r\n$3\r\nFOO\r\n"
 
     await exchange(server_port, foo + PING, b"-ERR unknown command 'FOO'\r\n+PONG\r\n")
+
+
+async def test_redis_cli_startup_commands_are_answered_and_the_connection_stays_usable(server_port):
+    command_docs = b"*2\r\n$7\r\nCOMMAND\r\n$4\r\nDOCS\r\n"
+    bare_command = b"*1\r\n$7\r\nCOMMAND\r\n"
+
+    await exchange(server_port, command_docs + bare_command + PING, b"*0\r\n*0\r\n+PONG\r\n")
+
+
+async def test_a_failing_command_gets_an_error_and_the_connection_stays_usable(
+    server_port, monkeypatch
+):
+    def boom(args):
+        raise RuntimeError("bug in the handler")
+
+    monkeypatch.setitem(commands.COMMANDS, b"BOOM", Command(boom))
+    boom_request = b"*1\r\n$4\r\nBOOM\r\n"
+
+    await exchange(server_port, boom_request + PING, b"-ERR internal error\r\n+PONG\r\n")
 
 
 async def test_empty_command_is_skipped_without_a_reply(server_port):

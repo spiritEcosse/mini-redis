@@ -1,6 +1,7 @@
 import pytest
 
-from mini_redis.commands import execute
+from mini_redis import commands
+from mini_redis.commands import Command, execute
 
 
 @pytest.mark.parametrize(
@@ -44,3 +45,70 @@ def test_unknown_command_with_binary_name_still_gives_a_single_line_error():
 
     assert reply.startswith(b"-ERR unknown command")
     assert reply.count(b"\r\n") == 1  # CRLF in client data can't forge extra replies
+
+
+@pytest.mark.parametrize(
+    "command",
+    [[b"COMMAND"], [b"command", b"DOCS"], [b"COMMAND", b"COUNT"]],
+)
+def test_command_replies_with_an_empty_array(command):
+    # redis-cli sends `COMMAND DOCS` on startup to build its hints
+    assert execute(command) == b"*0\r\n"
+
+
+def test_arity_is_checked_before_the_handler_runs(monkeypatch):
+    calls = []
+
+    def handler(args):
+        calls.append(args)
+        return b"+OK\r\n"
+
+    monkeypatch.setitem(commands.COMMANDS, b"TWO", Command(handler, min_args=2, max_args=2))
+
+    too_few = execute([b"Two", b"a"])
+    too_many = execute([b"two", b"a", b"b", b"c"])
+    exact = execute([b"two", b"a", b"b"])
+
+    assert too_few == b"-ERR wrong number of arguments for 'two' command\r\n"
+    assert too_many == too_few
+    assert exact == b"+OK\r\n"
+    assert calls == [[b"a", b"b"]]  # the handler ran only for the exact count
+
+
+def test_command_without_an_upper_bound_accepts_any_number_of_arguments(monkeypatch):
+    def count_arguments(args):
+        return b":%d\r\n" % len(args)
+
+    monkeypatch.setitem(commands.COMMANDS, b"ANY", Command(count_arguments, min_args=1))
+
+    assert execute([b"any"]) == b"-ERR wrong number of arguments for 'any' command\r\n"
+    assert execute([b"any", *([b"x"] * 50)]) == b":50\r\n"
+
+
+def test_a_failing_handler_gives_an_error_reply_and_logs_the_traceback(monkeypatch, caplog):
+    def boom(args):
+        raise ZeroDivisionError("bug in the handler")
+
+    monkeypatch.setitem(commands.COMMANDS, b"BOOM", Command(boom))
+
+    reply = execute([b"boom"])
+
+    assert reply == b"-ERR internal error\r\n"
+    assert "ZeroDivisionError" in caplog.text  # the detail stays in the server log
+
+
+@pytest.mark.parametrize(
+    ("args", "echoed"),
+    [
+        # one argument longer than the limit is cut but keeps its closing quote
+        ([b"a" * 300], b"'" + b"a" * 128 + b"' "),
+        # the second argument gets only the room that is left: 128 - 103 = 25
+        ([b"a" * 100, b"b" * 300], b"'" + b"a" * 100 + b"' '" + b"b" * 25 + b"' "),
+        # once the limit is reached, later arguments are not shown at all
+        ([b"a" * 300, b"c"], b"'" + b"a" * 128 + b"' "),
+    ],
+)
+def test_unknown_command_echo_of_long_arguments_is_cut_like_real_redis(args, echoed):
+    reply = execute([b"FOO", *args])
+
+    assert reply == b"-ERR unknown command 'FOO', with args beginning with: " + echoed + b"\r\n"

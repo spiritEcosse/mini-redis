@@ -1,17 +1,49 @@
 """Command dispatch: turns a parsed command into the bytes of its reply."""
 
+import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 
-from mini_redis.resp import bulk_string, error_reply, simple_string
+from mini_redis.resp import array, bulk_string, error_reply, simple_string
 
 Handler = Callable[[list[bytes]], bytes]
+
+logger = logging.getLogger("mini_redis")
 
 # Like real Redis, never echo an unbounded amount of client data back.
 MAX_ECHOED_LENGTH = 128
 
 
-def _echo(data: bytes) -> str:
-    return data[:MAX_ECHOED_LENGTH].decode(errors="replace")
+@dataclass(frozen=True)
+class Command:
+    """A handler plus how many arguments (after the command name) it accepts."""
+
+    handler: Handler
+    min_args: int = 0
+    max_args: int | None = None  # None means no upper limit
+
+
+def _echo(data: bytes, limit: int = MAX_ECHOED_LENGTH) -> str:
+    return data[:limit].decode(errors="replace")
+
+
+def _quoted_arguments(args: list[bytes]) -> str:
+    r"""Quote arguments for an error message, stopping at MAX_ECHOED_LENGTH.
+
+    Same rule as real Redis: each argument is cut to the room that is left and
+    keeps its closing quote, and no more arguments are shown once it is full.
+
+    >>> _quoted_arguments([b"a", b"bb"])
+    "'a' 'bb' "
+    >>> len(_quoted_arguments([b"x" * 300, b"never shown"]))
+    131
+    """
+    shown = ""
+    for arg in args:
+        if len(shown) >= MAX_ECHOED_LENGTH:
+            break
+        shown += f"'{_echo(arg, MAX_ECHOED_LENGTH - len(shown))}' "
+    return shown
 
 
 def ping(args: list[bytes]) -> bytes:
@@ -21,18 +53,27 @@ def ping(args: list[bytes]) -> bytes:
     b'+PONG\r\n'
     >>> ping([b"hello"])
     b'$5\r\nhello\r\n'
-    >>> ping([b"a", b"b"])
-    b"-ERR wrong number of arguments for 'ping' command\r\n"
     """
-    if len(args) > 1:
-        return error_reply(f"wrong number of arguments for 'ping' command")
     if args:
         return bulk_string(args[0])
     return simple_string("PONG")
 
 
-HANDLERS: dict[bytes, Handler] = {
-    b"PING": ping,
+def command_stub(args: list[bytes]) -> bytes:
+    r"""COMMAND (also `COMMAND DOCS`) answers with an empty list of commands.
+
+    redis-cli asks for this on startup to build its hints and accepts an empty
+    answer; it just shows no hints.
+
+    >>> command_stub([b"DOCS"])
+    b'*0\r\n'
+    """
+    return array([])
+
+
+COMMANDS: dict[bytes, Command] = {
+    b"PING": Command(ping, max_args=1),
+    b"COMMAND": Command(command_stub),
 }
 
 
@@ -47,24 +88,35 @@ def unknown_command(command: list[bytes]) -> bytes:
     name, *args = command
     message = f"unknown command '{_echo(name)}'"
     if args:
-        shown = "".join(f"'{_echo(arg)}' " for arg in args)[:MAX_ECHOED_LENGTH]
-        message += f", with args beginning with: {shown}"
+        message += f", with args beginning with: {_quoted_arguments(args)}"
     return error_reply(message)
 
 
 def execute(command: list[bytes]) -> bytes:
     r"""Run one command and return the bytes of its reply.
 
-    The name is case-insensitive. The command must not be empty: read_command
-    returns [] for `*0`, and the server skips those instead of replying.
+    The name is case-insensitive. The argument count is checked before the
+    handler runs. The command must not be empty: read_command returns [] for
+    `*0`, and the server skips those instead of replying.
 
     >>> execute([b"ping"])
     b'+PONG\r\n'
+    >>> execute([b"PING", b"a", b"b"])
+    b"-ERR wrong number of arguments for 'ping' command\r\n"
     >>> execute([b"nope"])
     b"-ERR unknown command 'nope'\r\n"
     """
     name, *args = command
-    handler = HANDLERS.get(name.upper())
-    if handler is None:
+    key = name.upper()
+    spec = COMMANDS.get(key)
+    if spec is None:
         return unknown_command(command)
-    return handler(args)
+    if len(args) < spec.min_args or (spec.max_args is not None and len(args) > spec.max_args):
+        return error_reply(f"wrong number of arguments for '{key.decode().lower()}' command")
+    try:
+        return spec.handler(args)
+    except Exception:
+        # A bug in one handler must not drop the client's connection. The detail
+        # goes to the server log, not to the client.
+        logger.exception("command %r failed", key)
+        return error_reply("internal error")
