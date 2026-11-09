@@ -5,6 +5,7 @@ import contextlib
 import functools
 import logging
 import reprlib
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from mini_redis.commands import execute
 from mini_redis.exceptions import ProtocolError
@@ -15,6 +16,8 @@ PORT = 6380
 
 logger = logging.getLogger("mini_redis")
 
+ClientHandler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
+
 @contextlib.asynccontextmanager
 async def closing(writer: asyncio.StreamWriter) -> AsyncIterator[asyncio.StreamWriter]:
     try:
@@ -24,7 +27,7 @@ async def closing(writer: asyncio.StreamWriter) -> AsyncIterator[asyncio.StreamW
         with contextlib.suppress(ConnectionError):
             await writer.wait_closed()
 
-def log_connection(handler):
+def log_connection(handler: ClientHandler) -> ClientHandler:
     @functools.wraps(handler)
     async def wrapper(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
