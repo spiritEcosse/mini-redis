@@ -1,9 +1,10 @@
 import asyncio
+import contextlib
 import logging
 
 from mini_redis import commands
 from mini_redis.commands import CommandSpec
-from mini_redis.server import log_connection
+from mini_redis.server import log_connection, serve_forever
 
 HOST = "127.0.0.1"
 TIMEOUT_SECONDS = 2
@@ -156,3 +157,17 @@ async def test_a_connection_error_in_the_handler_is_logged_and_not_raised(caplog
     messages = [record.getMessage() for record in caplog.records]
     assert any("connection error" in m and "peer reset" in m for m in messages)
     assert messages[-1].startswith("client disconnected")  # the finally block still ran
+
+
+async def test_serve_forever_runs_the_sweeper_so_unread_expired_keys_go(store, clock, unused_port):
+    store.set(b"gone", b"v", expire_in=1)
+    clock.advance(2)
+    server = asyncio.create_task(serve_forever(store, HOST, unused_port, sweep_interval=0.005))
+    try:
+        async with asyncio.timeout(TIMEOUT_SECONDS):
+            while len(store) > 0:
+                await asyncio.sleep(0.005)
+    finally:
+        server.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await server

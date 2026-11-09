@@ -32,8 +32,9 @@ class _Entry:
 class Store:
     """Maps keys to values. Keys and values are raw bytes.
 
-    A key can expire. Expiry is lazy: an expired key stays in memory until
-    someone reads it. Commands run one at a time (handlers contain no `await`),
+    A key can expire. Expiry is lazy and active: reading an expired key hides it
+    and drops it, and `remove_expired` (run regularly by the sweeper) drops the
+    ones nobody reads. Commands run one at a time (handlers contain no `await`),
     so the store needs no locking.
 
     Invariant: a key has one entry, holding its value and its expiry together,
@@ -45,14 +46,12 @@ class Store:
     deadline stay behind and are recognised as stale by comparing the deadline
     with the entry's current one.
 
-    >>> now = [100.0]
-    >>> store = Store(clock=lambda: now[0])
-    >>> store.get(b"k") is None
-    True
+    >>> clock = [100.0]  # a clock we can move by hand
+    >>> store = Store(clock=lambda: clock[0])
     >>> store.set(b"k", b"v", expire_in=10)
     >>> store.get(b"k")
     b'v'
-    >>> now[0] += 11
+    >>> clock[0] += 11  # now past the deadline
     >>> store.get(b"k") is None
     True
     """
@@ -80,9 +79,7 @@ class Store:
         Without `expire_in` (seconds) the key lives until it is removed.
         """
         expires_at = None if expire_in is None else self._clock() + expire_in
-        self._entries[key] = _Entry(value, expires_at)
-        if expires_at is not None:
-            self._schedule(key, expires_at)
+        self._put(key, value, expires_at)
 
     def update(self, key: bytes, value: bytes) -> None:
         """Replace the value but keep the key's expiry (unlike `set`, which clears it).
@@ -96,6 +93,8 @@ class Store:
         """
         entry = self._live_entry(key)
         expires_at = None if entry is None else entry.expires_at
+        # Written directly, not through _put: the deadline is unchanged, so the
+        # key's pair in the schedule is still the right one.
         self._entries[key] = _Entry(value, expires_at)
 
     def expire(self, key: bytes, expire_in: float) -> bool:
@@ -114,9 +113,7 @@ class Store:
         entry = self._live_entry(key)
         if entry is None:
             return False
-        expires_at = self._clock() + expire_in
-        self._entries[key] = _Entry(entry.value, expires_at)
-        self._schedule(key, expires_at)
+        self._put(key, entry.value, self._clock() + expire_in)
         return True
 
     def time_to_live(self, key: bytes) -> float | Ttl:
@@ -153,7 +150,7 @@ class Store:
         del self._entries[key]
         return True
 
-    def remove_expired(self, max_steps: int = 1000) -> int:
+    def remove_expired(self, max_steps: int) -> int:
         """Remove keys whose deadline has passed, without waiting for a read.
 
         Looks at no more than `max_steps` due deadlines, so one call cannot hold
@@ -164,7 +161,7 @@ class Store:
         >>> store = Store(clock=lambda: now[0])
         >>> store.set(b"k", b"v", expire_in=1)
         >>> now[0] = 2.0
-        >>> len(store), store.remove_expired(), len(store)
+        >>> len(store), store.remove_expired(max_steps=10), len(store)
         (1, 1, 0)
         """
         now = self._clock()
@@ -176,6 +173,14 @@ class Store:
             if entry is not None and entry.expires_at == deadline:  # else the pair is stale
                 del self._entries[key]
         return steps
+
+    def _put(self, key: bytes, value: bytes, expires_at: float | None) -> None:
+        """Write the entry, then schedule its deadline. The order matters:
+        _schedule may rebuild the schedule from the entries, which must already
+        include this one."""
+        self._entries[key] = _Entry(value, expires_at)
+        if expires_at is not None:
+            self._schedule(key, expires_at)
 
     def _schedule(self, key: bytes, expires_at: float) -> None:
         heapq.heappush(self._deadlines, (expires_at, key))

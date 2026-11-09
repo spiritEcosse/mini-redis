@@ -62,7 +62,7 @@ async def test_sweep_once_works_through_a_backlog_in_chunks_and_lets_other_tasks
     assert turns >= 10  # ...and between chunks the sweeper gave the loop back
 
 
-async def test_sweep_once_with_nothing_due_does_not_yield_or_remove(store, clock):
+async def test_sweep_once_with_nothing_due_removes_nothing(store, clock):
     store.set(b"k", b"v", expire_in=100)
 
     await sweep_once(store)
@@ -100,3 +100,24 @@ async def test_the_sweeper_stops_when_it_is_cancelled(store):
 
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_sweep_once_rejects_a_chunk_that_could_never_make_progress(store):
+    with pytest.raises(ValueError, match="chunk"):
+        await sweep_once(store, chunk=0)
+
+
+@pytest.mark.parametrize("interval", [0, -1])
+async def test_the_sweeper_rejects_an_interval_that_would_spin(store, interval):
+    with pytest.raises(ValueError, match="interval"):
+        await sweep_expired(store, interval=interval)
+
+
+async def test_sweep_once_accepts_the_smallest_chunk_and_still_clears_a_backlog(store, clock):
+    for number in range(3):
+        store.set(b"k%d" % number, b"v", expire_in=1)
+    clock.advance(2)
+
+    await sweep_once(store, chunk=1)
+
+    assert len(store) == 0

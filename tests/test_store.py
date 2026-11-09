@@ -2,6 +2,8 @@ import pytest
 
 from mini_redis.store import Store, Ttl
 
+MAX_STEPS = 1000  # plenty for the small stores in these tests
+
 
 def test_a_missing_key_reads_as_none():
     assert Store().get(b"nope") is None
@@ -320,7 +322,7 @@ def test_remove_expired_drops_keys_past_their_deadline_without_anyone_reading_th
     store.set(b"forever", b"3")
     clock.advance(2)
 
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
 
     assert len(store) == 2  # "short" is gone from memory, not just hidden
     assert store.get(b"long") == b"2"
@@ -331,11 +333,11 @@ def test_remove_expired_leaves_a_key_at_its_exact_deadline(store, clock):
     store.set(b"k", b"v", expire_in=10)
 
     clock.advance(10)
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
     assert len(store) == 1  # like Redis: expired means strictly past the deadline
 
     clock.advance(0.001)
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
     assert len(store) == 0
 
 
@@ -344,7 +346,7 @@ def test_a_key_set_again_without_expiry_survives_its_old_deadline(store, clock):
     store.set(b"k", b"w")
     clock.advance(2)
 
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
 
     assert store.get(b"k") == b"w"
 
@@ -354,11 +356,11 @@ def test_a_key_given_a_later_deadline_survives_the_old_one(store, clock):
     store.expire(b"k", 100)
     clock.advance(2)
 
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
     assert len(store) == 1
 
     clock.advance(200)
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
     assert len(store) == 0
 
 
@@ -367,7 +369,7 @@ def test_a_key_given_a_sooner_deadline_is_removed_at_the_new_one(store, clock):
     store.expire(b"k", 1)
     clock.advance(2)
 
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
 
     assert len(store) == 0
 
@@ -378,7 +380,7 @@ def test_a_deleted_and_recreated_key_is_not_removed_by_the_old_deadline(store, c
     store.set(b"k", b"new")
     clock.advance(2)
 
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
 
     assert store.get(b"k") == b"new"
 
@@ -388,7 +390,7 @@ def test_update_keeps_the_deadline_so_the_sweep_still_removes_the_key(store, clo
     store.update(b"n", b"2")
     clock.advance(2)
 
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
 
     assert len(store) == 0
 
@@ -397,7 +399,7 @@ def test_remove_expired_ignores_deadlines_still_in_the_future(store, clock):
     store.set(b"k", b"v", expire_in=10)
     clock.advance(5)
 
-    assert store.remove_expired() == 0
+    assert store.remove_expired(MAX_STEPS) == 0
     assert len(store) == 1
 
 
@@ -419,7 +421,7 @@ def test_a_deadline_reset_again_and_again_does_not_grow_the_schedule_forever(sto
     assert len(store._deadlines) < 1100  # pokes at a private list on purpose: the bound is the point
 
     clock.advance(6000)  # past the last deadline, 1000 + 4999
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
     assert len(store) == 0  # compacting the schedule lost nothing
 
 
@@ -430,15 +432,20 @@ def test_rebuilding_the_schedule_keeps_the_deadlines_of_other_keys(store, clock)
         store.set(b"churn", b"v", expire_in=100_000 + number)
 
     clock.advance(11)
-    store.remove_expired()
+    store.remove_expired(MAX_STEPS)
 
     assert store.get(b"victim") is None
     assert len(store) == 2  # churn and persistent are still there
 
 
-def test_remove_expired_looks_at_up_to_a_thousand_deadlines_by_default(store, clock):
-    for number in range(1500):
-        store.set(b"k%d" % number, b"v", expire_in=1)
-    clock.advance(2)
+def test_the_schedule_is_rebuilt_exactly_when_it_outgrows_its_limit(store):
+    store.set(b"a", b"v", expire_in=1000)
+    store.set(b"b", b"v", expire_in=1000)
+    limit = 2 * len(store) + Store._SCHEDULE_SLACK  # pokes at privates on purpose: the limit is the point
 
-    assert [store.remove_expired(), store.remove_expired()] == [1000, 500]
+    for number in range(limit - 2):  # one stale pair more with every reset of "a"
+        store.set(b"a", b"v", expire_in=1001 + number)
+    assert len(store._deadlines) == limit  # at the limit: not rebuilt yet
+
+    store.set(b"a", b"v", expire_in=5000)
+    assert len(store._deadlines) == 2  # past it: only the live pair of each key is kept

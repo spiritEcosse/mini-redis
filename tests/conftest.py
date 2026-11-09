@@ -1,4 +1,5 @@
 import asyncio
+import socket
 from collections.abc import AsyncIterator
 
 import pytest
@@ -41,3 +42,11 @@ async def server_port(store: Store) -> AsyncIterator[int]:
         server.close()
         server.close_clients()  # a test that fails midway must not hang on teardown
         await server.wait_closed()
+
+
+@pytest.fixture
+def unused_port() -> int:
+    """A port nothing is listening on right now."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]

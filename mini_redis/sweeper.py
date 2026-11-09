@@ -30,12 +30,16 @@ async def sweep_once(store: Store, chunk: int = SWEEP_CHUNK) -> None:
     >>> asyncio.run(demo())
     0
     """
+    if chunk < 1:
+        raise ValueError(f"chunk must be at least 1, got {chunk}")
     while store.remove_expired(chunk) == chunk:  # a full chunk: there may be more due
         await asyncio.sleep(0)
 
 
 async def sweep_expired(store: Store, interval: float = SWEEP_INTERVAL_SECONDS) -> None:
     """Sweep every `interval` seconds until cancelled."""
+    if interval <= 0:
+        raise ValueError(f"interval must be positive, got {interval}")
     while True:
         await asyncio.sleep(interval)
         await sweep_once(store)
