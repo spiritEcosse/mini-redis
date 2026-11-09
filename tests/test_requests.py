@@ -9,15 +9,18 @@ from mini_redis.exceptions import CommandError
 from mini_redis.requests import (
     CommandInfoRequest,
     DelRequest,
+    ExpireRequest,
     GetRequest,
     IncrRequest,
     Int64,
     PingRequest,
     SetRequest,
+    TtlRequest,
 )
 
 NOT_AN_INTEGER = "value is not an integer or out of range"
 BAD_EXPIRE = "invalid expire time in 'set' command"
+BAD_EXPIRE_FOR_EXPIRE = "invalid expire time in 'expire' command"
 
 
 def message_of(error: pytest.ExceptionInfo[CommandError]) -> str:
@@ -161,3 +164,54 @@ def test_requests_are_immutable():
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         request.expire_in = 5  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("seconds_text", "seconds"),
+    [
+        (b"100", 100),
+        (b"1", 1),
+        (b"0", 0),  # not an error: the key is removed
+        (b"-1", -1),
+        (b"%d" % requests.MAX_EXPIRE_SECONDS, requests.MAX_EXPIRE_SECONDS),
+        (b"%d" % -requests.MAX_EXPIRE_SECONDS, -requests.MAX_EXPIRE_SECONDS),
+    ],
+)
+def test_expire_request_from_valid_arguments(seconds_text, seconds):
+    assert ExpireRequest.from_arguments([b"k", seconds_text]) == ExpireRequest(b"k", seconds)
+
+
+@pytest.mark.parametrize(
+    ("seconds_text", "message"),
+    [
+        (b"abc", NOT_AN_INTEGER),
+        (b"1.5", NOT_AN_INTEGER),
+        (b"+5", NOT_AN_INTEGER),
+        (b"05", NOT_AN_INTEGER),
+        (b"", NOT_AN_INTEGER),
+        (b"99999999999999999999", NOT_AN_INTEGER),
+        (b"%d" % (requests.MAX_EXPIRE_SECONDS + 1), BAD_EXPIRE_FOR_EXPIRE),
+        (b"%d" % (-requests.MAX_EXPIRE_SECONDS - 1), BAD_EXPIRE_FOR_EXPIRE),
+        (b"9223372036854775807", BAD_EXPIRE_FOR_EXPIRE),
+        (b"-9223372036854775808", BAD_EXPIRE_FOR_EXPIRE),
+    ],
+)
+def test_expire_request_rejects_bad_seconds_with_the_same_errors_as_real_redis(
+    seconds_text, message
+):
+    with pytest.raises(CommandError) as error:
+        ExpireRequest.from_arguments([b"k", seconds_text])
+
+    assert message_of(error) == message
+
+
+@pytest.mark.parametrize("seconds", [requests.MAX_EXPIRE_SECONDS + 1, -requests.MAX_EXPIRE_SECONDS - 1])
+def test_an_expire_request_cannot_be_built_with_seconds_out_of_range(seconds):
+    with pytest.raises(CommandError) as error:
+        ExpireRequest(b"k", seconds)
+
+    assert message_of(error) == BAD_EXPIRE_FOR_EXPIRE
+
+
+def test_ttl_request():
+    assert TtlRequest.from_arguments([b"k"]) == TtlRequest(b"k")

@@ -1,4 +1,6 @@
-from mini_redis.store import Store
+import pytest
+
+from mini_redis.store import Store, Ttl
 
 
 def test_a_missing_key_reads_as_none():
@@ -192,3 +194,111 @@ def test_update_of_an_expired_key_starts_fresh_without_the_old_deadline(store, c
 
     clock.advance(1000)
     assert store.get(b"k") == b"new"
+
+
+def test_expire_gives_an_existing_key_a_deadline(store, clock):
+    store.set(b"k", b"v")
+
+    assert store.expire(b"k", 10) is True
+
+    clock.advance(9)
+    assert store.get(b"k") == b"v"
+    clock.advance(2)
+    assert store.get(b"k") is None
+
+
+@pytest.mark.parametrize(("first", "second", "still_there_at"), [(10, 100, 50), (100, 10, 5)])
+def test_expire_replaces_the_old_deadline_whether_longer_or_shorter(
+    store, clock, first, second, still_there_at
+):
+    store.set(b"k", b"v", expire_in=first)
+
+    store.expire(b"k", second)
+
+    clock.advance(still_there_at)
+    assert store.get(b"k") == b"v"
+    clock.advance(second)  # now well past the new deadline
+    assert store.get(b"k") is None
+
+
+def test_expire_of_a_missing_key_does_nothing_and_says_so(store):
+    assert store.expire(b"nope", 10) is False
+    assert store.get(b"nope") is None
+
+
+def test_expire_of_an_expired_key_says_it_is_gone(store, clock):
+    store.set(b"k", b"v", expire_in=1)
+    clock.advance(2)
+
+    assert store.expire(b"k", 100) is False
+    assert store.get(b"k") is None
+
+
+@pytest.mark.parametrize("expire_in", [0, -1, -1000])
+def test_a_deadline_that_is_not_in_the_future_removes_the_key(store, expire_in):
+    store.set(b"k", b"v")
+
+    assert store.expire(b"k", expire_in) is True
+    assert store.get(b"k") is None
+    assert store.expire(b"k", expire_in) is False  # nothing left to remove
+
+
+def test_expire_keeps_the_value(store):
+    store.set(b"k", b"hello")
+
+    store.expire(b"k", 10)
+
+    assert store.get(b"k") == b"hello"
+
+
+def test_time_to_live_of_a_missing_key(store):
+    assert store.time_to_live(b"nope") is Ttl.MISSING
+
+
+def test_time_to_live_of_a_key_without_expiry(store):
+    store.set(b"k", b"v")
+
+    assert store.time_to_live(b"k") is Ttl.PERSISTENT
+
+
+def test_time_to_live_counts_down_the_seconds_left(store, clock):
+    store.set(b"k", b"v", expire_in=10)
+    assert store.time_to_live(b"k") == 10
+
+    clock.advance(2.5)
+    assert store.time_to_live(b"k") == 7.5
+
+
+def test_time_to_live_of_an_expired_key_is_missing(store, clock):
+    store.set(b"k", b"v", expire_in=1)
+    clock.advance(2)
+
+    assert store.time_to_live(b"k") is Ttl.MISSING
+
+
+def test_a_plain_set_makes_the_key_persistent_again(store):
+    store.set(b"k", b"v", expire_in=10)
+
+    store.set(b"k", b"w")
+
+    assert store.time_to_live(b"k") is Ttl.PERSISTENT
+
+
+def test_update_does_not_change_the_time_left(store, clock):
+    store.set(b"k", b"v", expire_in=10)
+    clock.advance(4)
+
+    store.update(b"k", b"w")
+
+    assert store.time_to_live(b"k") == 6
+
+
+def test_a_deadline_one_second_away_keeps_the_key_for_that_second(store, clock):
+    store.set(b"k", b"v")
+
+    assert store.expire(b"k", 1) is True  # one second is a deadline, not "now"
+
+    clock.advance(0.5)
+    assert store.get(b"k") == b"v"
+    clock.advance(1)
+    assert store.get(b"k") is None

@@ -100,3 +100,15 @@ async def test_incr_over_one_connection(server_port):
     output = await redis_cli(server_port, stdin=b"incr n\nincr n\nset s abc\nincr s\nget n\n")
 
     assert output == "1\n2\nOK\nERR value is not an integer or out of range\n\n2\n"
+
+
+async def test_expire_and_ttl_over_one_connection(server_port, clock):
+    output = await redis_cli(server_port, stdin=b"set k v\nttl k\nexpire k 100\nttl k\nttl nope\n")
+
+    assert output == "OK\n-1\n1\n100\n-2\n"
+
+
+async def test_expire_with_a_bad_value_prints_the_servers_error(server_port):
+    output = await redis_cli(server_port, "expire", "k", "abc")
+
+    assert output == "ERR value is not an integer or out of range\n\n"

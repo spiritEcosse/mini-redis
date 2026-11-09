@@ -401,3 +401,136 @@ def test_every_command_handles_every_argument_count_without_an_internal_error(st
         assert reply != b"-ERR internal error\r\n"
     else:
         assert reply.startswith(b"-ERR wrong number of arguments for ")
+
+
+def test_expire_sets_a_deadline_on_an_existing_key(store, clock):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"EXPIRE", b"k", b"10"]) == b":1\r\n"
+
+    clock.advance(9)
+    assert execute(store, [b"GET", b"k"]) == b"$1\r\nv\r\n"
+    clock.advance(2)
+    assert execute(store, [b"GET", b"k"]) == b"$-1\r\n"
+
+
+def test_expire_of_a_missing_key_replies_zero(store):
+    assert execute(store, [b"expire", b"nope", b"10"]) == b":0\r\n"  # case-insensitive name
+
+
+def test_expire_replaces_the_deadline_of_set_with_ex(store, clock):
+    execute(store, [b"SET", b"k", b"v", b"EX", b"100"])
+
+    execute(store, [b"EXPIRE", b"k", b"50"])
+
+    assert execute(store, [b"TTL", b"k"]) == b":50\r\n"
+
+
+@pytest.mark.parametrize("seconds", [b"0", b"-1", b"-9223372036854775"])
+def test_expire_with_seconds_not_above_zero_removes_the_key(store, seconds):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"EXPIRE", b"k", seconds]) == b":1\r\n"
+    assert execute(store, [b"GET", b"k"]) == b"$-1\r\n"
+    assert execute(store, [b"TTL", b"k"]) == b":-2\r\n"
+
+
+def test_expire_with_zero_on_a_missing_key_replies_zero(store):
+    assert execute(store, [b"EXPIRE", b"nope", b"0"]) == b":0\r\n"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "message"),
+    [
+        (b"abc", "value is not an integer or out of range"),
+        (b"9223372036854775807", "invalid expire time in 'expire' command"),
+    ],
+)
+@pytest.mark.parametrize("key_exists", [True, False])
+def test_expire_with_bad_seconds_is_an_error_even_for_a_missing_key_and_changes_nothing(
+    store, seconds, message, key_exists
+):
+    if key_exists:
+        execute(store, [b"SET", b"k", b"v", b"EX", b"100"])
+
+    reply = execute(store, [b"EXPIRE", b"k", seconds])
+
+    assert reply == f"-ERR {message}\r\n".encode()
+    assert execute(store, [b"TTL", b"k"]) == (b":100\r\n" if key_exists else b":-2\r\n")
+
+
+@pytest.mark.parametrize("command", [[b"EXPIRE"], [b"EXPIRE", b"k"], [b"EXPIRE", b"k", b"1", b"2"]])
+def test_expire_takes_a_key_and_seconds(store, command):
+    assert execute(store, command) == b"-ERR wrong number of arguments for 'expire' command\r\n"
+
+
+def test_ttl_of_a_missing_key_is_minus_two(store):
+    assert execute(store, [b"TTL", b"nope"]) == b":-2\r\n"
+
+
+def test_ttl_of_a_key_without_expiry_is_minus_one(store):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"ttl", b"k"]) == b":-1\r\n"  # case-insensitive name
+
+
+def test_ttl_counts_down(store, clock):
+    execute(store, [b"SET", b"k", b"v", b"EX", b"100"])
+    assert execute(store, [b"TTL", b"k"]) == b":100\r\n"
+
+    clock.advance(30)
+    assert execute(store, [b"TTL", b"k"]) == b":70\r\n"
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "expected"),
+    [
+        (0.4, 10),  # 9.6 s left rounds up to 10, like Redis
+        (0.5, 10),  # exactly 9.5 s left: halves round up
+        (0.501, 9),  # 9.499 s left rounds down
+        (9.7, 0),  # 0.3 s left is still alive and reads 0, not -2
+        (10, 0),  # exactly at the deadline the key still exists
+    ],
+)
+def test_ttl_rounds_to_the_nearest_second_like_real_redis(store, clock, elapsed, expected):
+    execute(store, [b"SET", b"k", b"v", b"EX", b"10"])
+
+    clock.advance(elapsed)
+
+    assert execute(store, [b"TTL", b"k"]) == f":{expected}\r\n".encode()
+
+
+def test_ttl_of_a_key_that_ran_out_is_minus_two(store, clock):
+    execute(store, [b"SET", b"k", b"v", b"EX", b"1"])
+    clock.advance(2)
+
+    assert execute(store, [b"TTL", b"k"]) == b":-2\r\n"
+
+
+def test_a_plain_set_clears_the_ttl(store):
+    execute(store, [b"SET", b"k", b"v", b"EX", b"100"])
+    execute(store, [b"SET", b"k", b"w"])
+
+    assert execute(store, [b"TTL", b"k"]) == b":-1\r\n"
+
+
+def test_incr_keeps_the_ttl(store):
+    execute(store, [b"SET", b"n", b"1", b"EX", b"100"])
+    execute(store, [b"INCR", b"n"])
+
+    assert execute(store, [b"TTL", b"n"]) == b":100\r\n"
+
+
+@pytest.mark.parametrize("command", [[b"TTL"], [b"TTL", b"a", b"b"]])
+def test_ttl_takes_exactly_one_key(store, command):
+    assert execute(store, command) == b"-ERR wrong number of arguments for 'ttl' command\r\n"
+
+
+def test_expire_with_one_second_keeps_the_key_for_a_second(store, clock):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"EXPIRE", b"k", b"1"]) == b":1\r\n"
+
+    assert execute(store, [b"GET", b"k"]) == b"$1\r\nv\r\n"
+    clock.advance(2)
+    assert execute(store, [b"GET", b"k"]) == b"$-1\r\n"

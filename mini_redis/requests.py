@@ -101,6 +101,50 @@ class GetRequest:
 
 
 @dataclass(frozen=True)
+class TtlRequest:
+    """TTL key
+
+    >>> TtlRequest.from_arguments([b"k"])
+    TtlRequest(key=b'k')
+    """
+
+    key: bytes
+
+    @classmethod
+    def from_arguments(cls, args: list[bytes]) -> Self:
+        (key,) = args
+        return cls(key)
+
+
+@dataclass(frozen=True)
+class ExpireRequest:
+    """EXPIRE key seconds
+
+    Invariant: seconds is within +-MAX_EXPIRE_SECONDS. Zero and negative values
+    are allowed, they mean "expire now", which removes the key.
+
+    >>> ExpireRequest.from_arguments([b"k", b"30"])
+    ExpireRequest(key=b'k', seconds=30)
+    >>> ExpireRequest(b"k", MAX_EXPIRE_SECONDS + 1)
+    Traceback (most recent call last):
+        ...
+    mini_redis.exceptions.CommandError: invalid expire time in 'expire' command
+    """
+
+    key: bytes
+    seconds: int
+
+    def __post_init__(self) -> None:
+        if not -MAX_EXPIRE_SECONDS <= self.seconds <= MAX_EXPIRE_SECONDS:
+            raise CommandError("invalid expire time in 'expire' command")
+
+    @classmethod
+    def from_arguments(cls, args: list[bytes]) -> Self:
+        key, seconds_text = args
+        return cls(key, Int64.parse(seconds_text))
+
+
+@dataclass(frozen=True)
 class IncrRequest:
     """INCR key
 

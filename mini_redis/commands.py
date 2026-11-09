@@ -9,11 +9,13 @@ from mini_redis.exceptions import CommandError
 from mini_redis.requests import (
     CommandInfoRequest,
     DelRequest,
+    ExpireRequest,
     GetRequest,
     IncrRequest,
     Int64,
     PingRequest,
     SetRequest,
+    TtlRequest,
 )
 from mini_redis.resp import (
     Reply,
@@ -23,7 +25,7 @@ from mini_redis.resp import (
     integer,
     simple_string,
 )
-from mini_redis.store import Store
+from mini_redis.store import Store, Ttl
 
 # A handler gets the store and the arguments after the command name.
 Handler = Callable[[Store, list[bytes]], Reply]
@@ -190,6 +192,39 @@ def incr_value(store: Store, request: IncrRequest) -> Reply:
     return integer(number + 1)
 
 
+def expire_key(store: Store, request: ExpireRequest) -> Reply:
+    r"""EXPIRE key seconds replies 1 if the key existed and now has that deadline.
+
+    >>> store = Store()
+    >>> store.set(b"k", b"v")
+    >>> expire_key(store, ExpireRequest(b"k", 30))
+    b':1\r\n'
+    >>> expire_key(store, ExpireRequest(b"nope", 30))
+    b':0\r\n'
+    """
+    return integer(store.expire(request.key, request.seconds))
+
+
+def ttl_of(store: Store, request: TtlRequest) -> Reply:
+    r"""TTL key replies with the seconds left, -1 for no expiry, -2 for no such key.
+
+    Redis rounds to the nearest second, halves up, so 9.5 seconds left reads 10.
+
+    >>> store = Store()
+    >>> ttl_of(store, TtlRequest(b"k"))
+    b':-2\r\n'
+    >>> store.set(b"k", b"v")
+    >>> ttl_of(store, TtlRequest(b"k"))
+    b':-1\r\n'
+    """
+    remaining = store.time_to_live(request.key)
+    if remaining is Ttl.MISSING:
+        return integer(-2)
+    if remaining is Ttl.PERSISTENT:
+        return integer(-1)
+    return integer(int(remaining + 0.5))
+
+
 COMMANDS: dict[bytes, CommandSpec] = {
     b"PING": CommandSpec(typed(PingRequest.from_arguments, ping), max_args=1),
     b"COMMAND": CommandSpec(typed(CommandInfoRequest.from_arguments, command_stub)),
@@ -197,6 +232,8 @@ COMMANDS: dict[bytes, CommandSpec] = {
     b"GET": CommandSpec(typed(GetRequest.from_arguments, get_value), min_args=1, max_args=1),
     b"DEL": CommandSpec(typed(DelRequest.from_arguments, del_keys), min_args=1),
     b"INCR": CommandSpec(typed(IncrRequest.from_arguments, incr_value), min_args=1, max_args=1),
+    b"EXPIRE": CommandSpec(typed(ExpireRequest.from_arguments, expire_key), min_args=2, max_args=2),
+    b"TTL": CommandSpec(typed(TtlRequest.from_arguments, ttl_of), min_args=1, max_args=1),
 }
 
 

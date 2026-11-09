@@ -7,8 +7,16 @@ Handlers receive a Store instead of reaching for a module-level dict, so each te
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 
 Clock = Callable[[], float]  # seconds; only differences matter, so monotonic is right
+
+
+class Ttl(Enum):
+    """What a key's time to live can be when it is not a number of seconds."""
+
+    MISSING = "no such key"
+    PERSISTENT = "the key never expires"
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,46 @@ class Store:
         entry = self._live_entry(key)
         expires_at = None if entry is None else entry.expires_at
         self._entries[key] = _Entry(value, expires_at)
+
+    def expire(self, key: bytes, expire_in: float) -> bool:
+        """Give an existing key a deadline `expire_in` seconds from now.
+
+        Replaces any earlier deadline. Like Redis, a deadline that is not in the
+        future removes the key. True if the key existed.
+
+        >>> store = Store()
+        >>> store.set(b"k", b"v")
+        >>> store.expire(b"k", 10), store.expire(b"nope", 10)
+        (True, False)
+        """
+        if expire_in <= 0:
+            return self.delete(key)
+        entry = self._live_entry(key)
+        if entry is None:
+            return False
+        self._entries[key] = _Entry(entry.value, self._clock() + expire_in)
+        return True
+
+    def time_to_live(self, key: bytes) -> float | Ttl:
+        """Seconds until the key expires, or why there is no such number.
+
+        >>> store = Store(clock=lambda: 100.0)
+        >>> store.time_to_live(b"k")
+        <Ttl.MISSING: 'no such key'>
+        >>> store.set(b"k", b"v")
+        >>> store.time_to_live(b"k")
+        <Ttl.PERSISTENT: 'the key never expires'>
+        >>> store.expire(b"k", 30)
+        True
+        >>> store.time_to_live(b"k")
+        30.0
+        """
+        entry = self._live_entry(key)
+        if entry is None:
+            return Ttl.MISSING
+        if entry.expires_at is None:
+            return Ttl.PERSISTENT
+        return entry.expires_at - self._clock()
 
     def delete(self, key: bytes) -> bool:
         """Remove the key and its expiry. True if there was a live key to remove.

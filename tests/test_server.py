@@ -105,6 +105,16 @@ async def test_incr_over_the_wire(server_port):
     await exchange(server_port, incr_n + incr_n + get_n, b":1\r\n:2\r\n$1\r\n2\r\n")
 
 
+async def test_expire_and_ttl_over_the_wire(server_port, clock):
+    set_k = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n"
+    expire_k = b"*3\r\n$6\r\nEXPIRE\r\n$1\r\nk\r\n$2\r\n10\r\n"
+    ttl_k = b"*2\r\n$3\r\nTTL\r\n$1\r\nk\r\n"
+
+    await exchange(server_port, set_k + ttl_k + expire_k + ttl_k, b"+OK\r\n:-1\r\n:1\r\n:10\r\n")
+    clock.advance(11)
+    await exchange(server_port, ttl_k, b":-2\r\n")
+
+
 async def test_empty_command_is_skipped_without_a_reply(server_port):
     await exchange(server_port, b"*0\r\n" + PING, b"+PONG\r\n")
 
