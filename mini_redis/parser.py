@@ -1,13 +1,15 @@
 """RESP2 parser: reads the commands that clients send."""
 
 import asyncio
+from typing import Final
 
 from mini_redis.exceptions import ProtocolError
 from mini_redis.resp import CRLF
 
-MAX_ARGUMENTS = 1024 * 1024
+MAX_ARGUMENTS: Final = 1024 * 1024
+# Deliberately not Final: tests lower it with monkeypatch to exercise the cap.
 MAX_COMMAND_BYTES = 64 * 1024 * 1024  # total payload bytes in one command
-MAX_LENGTH_DIGITS = 10  # enough for both limits, and keeps int() cheap
+MAX_LENGTH_DIGITS: Final = 10  # enough for both limits, and keeps int() cheap
 
 
 async def _read_line(reader: asyncio.StreamReader) -> bytes:

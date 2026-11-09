@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Final
 
 from mini_redis.resp import array, bulk_string, error_reply, simple_string
 
@@ -11,16 +12,30 @@ Handler = Callable[[list[bytes]], bytes]
 logger = logging.getLogger("mini_redis")
 
 # Like real Redis, never echo an unbounded amount of client data back.
-MAX_ECHOED_LENGTH = 128
+MAX_ECHOED_LENGTH: Final = 128
 
 
 @dataclass(frozen=True)
-class Command:
-    """A handler plus how many arguments (after the command name) it accepts."""
+class CommandSpec:
+    """A handler plus how many arguments (after the command name) it accepts.
+
+    Invariant: 0 <= min_args <= max_args (when there is a max_args).
+
+    >>> CommandSpec(print, min_args=3, max_args=1)
+    Traceback (most recent call last):
+        ...
+    ValueError: impossible argument counts: min_args=3, max_args=1
+    """
 
     handler: Handler
     min_args: int = 0
     max_args: int | None = None  # None means no upper limit
+
+    def __post_init__(self) -> None:
+        if self.min_args < 0 or (self.max_args is not None and self.max_args < self.min_args):
+            raise ValueError(
+                f"impossible argument counts: min_args={self.min_args}, max_args={self.max_args}"
+            )
 
 
 def _echo(data: bytes, limit: int = MAX_ECHOED_LENGTH) -> str:
@@ -71,9 +86,9 @@ def command_stub(args: list[bytes]) -> bytes:
     return array([])
 
 
-COMMANDS: dict[bytes, Command] = {
-    b"PING": Command(ping, max_args=1),
-    b"COMMAND": Command(command_stub),
+COMMANDS: dict[bytes, CommandSpec] = {
+    b"PING": CommandSpec(ping, max_args=1),
+    b"COMMAND": CommandSpec(command_stub),
 }
 
 

@@ -1,7 +1,7 @@
 import pytest
 
 from mini_redis import commands
-from mini_redis.commands import Command, execute
+from mini_redis.commands import CommandSpec, execute
 
 
 @pytest.mark.parametrize(
@@ -63,7 +63,7 @@ def test_arity_is_checked_before_the_handler_runs(monkeypatch):
         calls.append(args)
         return b"+OK\r\n"
 
-    monkeypatch.setitem(commands.COMMANDS, b"TWO", Command(handler, min_args=2, max_args=2))
+    monkeypatch.setitem(commands.COMMANDS, b"TWO", CommandSpec(handler, min_args=2, max_args=2))
 
     too_few = execute([b"Two", b"a"])
     too_many = execute([b"two", b"a", b"b", b"c"])
@@ -79,7 +79,7 @@ def test_command_without_an_upper_bound_accepts_any_number_of_arguments(monkeypa
     def count_arguments(args):
         return b":%d\r\n" % len(args)
 
-    monkeypatch.setitem(commands.COMMANDS, b"ANY", Command(count_arguments, min_args=1))
+    monkeypatch.setitem(commands.COMMANDS, b"ANY", CommandSpec(count_arguments, min_args=1))
 
     assert execute([b"any"]) == b"-ERR wrong number of arguments for 'any' command\r\n"
     assert execute([b"any", *([b"x"] * 50)]) == b":50\r\n"
@@ -89,7 +89,7 @@ def test_a_failing_handler_gives_an_error_reply_and_logs_the_traceback(monkeypat
     def boom(args):
         raise ZeroDivisionError("bug in the handler")
 
-    monkeypatch.setitem(commands.COMMANDS, b"BOOM", Command(boom))
+    monkeypatch.setitem(commands.COMMANDS, b"BOOM", CommandSpec(boom))
 
     reply = execute([b"boom"])
 
@@ -112,3 +112,26 @@ def test_unknown_command_echo_of_long_arguments_is_cut_like_real_redis(args, ech
     reply = execute([b"FOO", *args])
 
     assert reply == b"-ERR unknown command 'FOO', with args beginning with: " + echoed + b"\r\n"
+
+
+@pytest.mark.parametrize(
+    ("min_args", "max_args"),
+    [
+        (3, 1),  # nothing could satisfy both bounds
+        (-1, None),  # a negative count is meaningless
+        (0, -1),
+    ],
+)
+def test_command_spec_rejects_impossible_argument_counts(min_args, max_args):
+    with pytest.raises(ValueError):
+        CommandSpec(lambda args: b"", min_args=min_args, max_args=max_args)
+
+
+@pytest.mark.parametrize(
+    ("min_args", "max_args"),
+    [(0, None), (0, 0), (2, 2), (1, 5)],
+)
+def test_command_spec_accepts_valid_argument_counts(min_args, max_args):
+    spec = CommandSpec(lambda args: b"", min_args=min_args, max_args=max_args)
+
+    assert (spec.min_args, spec.max_args) == (min_args, max_args)

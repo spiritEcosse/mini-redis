@@ -6,13 +6,14 @@ import functools
 import logging
 import reprlib
 from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Final
 
 from mini_redis.commands import execute
 from mini_redis.exceptions import ProtocolError
 from mini_redis.parser import read_command
 
-HOST = "127.0.0.1"
-PORT = 6380
+HOST: Final = "127.0.0.1"
+PORT: Final = 6380
 
 logger = logging.getLogger("mini_redis")
 

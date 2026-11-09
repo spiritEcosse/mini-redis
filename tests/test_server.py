@@ -1,7 +1,9 @@
 import asyncio
+import logging
 
 from mini_redis import commands
-from mini_redis.commands import Command
+from mini_redis.commands import CommandSpec
+from mini_redis.server import log_connection
 
 HOST = "127.0.0.1"
 TIMEOUT_SECONDS = 2
@@ -57,7 +59,7 @@ async def test_a_failing_command_gets_an_error_and_the_connection_stays_usable(
     def boom(args):
         raise RuntimeError("bug in the handler")
 
-    monkeypatch.setitem(commands.COMMANDS, b"BOOM", Command(boom))
+    monkeypatch.setitem(commands.COMMANDS, b"BOOM", CommandSpec(boom))
     boom_request = b"*1\r\n$4\r\nBOOM\r\n"
 
     await exchange(server_port, boom_request + PING, b"-ERR internal error\r\n+PONG\r\n")
@@ -84,3 +86,23 @@ async def test_malformed_input_closes_the_connection(server_port):
     finally:
         writer.close()
         await writer.wait_closed()
+
+
+class FakeWriter:
+    """Just enough of a StreamWriter for log_connection, which only asks for the peer."""
+
+    def get_extra_info(self, name):
+        return ("127.0.0.1", 54321)
+
+
+async def test_a_connection_error_in_the_handler_is_logged_and_not_raised(caplog):
+    caplog.set_level(logging.INFO, logger="mini_redis")
+
+    async def resetting_handler(reader, writer):
+        raise ConnectionResetError("peer reset")
+
+    await log_connection(resetting_handler)(None, FakeWriter())
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("connection error" in m and "peer reset" in m for m in messages)
+    assert messages[-1].startswith("client disconnected")  # the finally block still ran

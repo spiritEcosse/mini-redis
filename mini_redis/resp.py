@@ -1,11 +1,9 @@
 """RESP2 encoder: builds the replies sent to clients."""
 
-import logging
 from collections.abc import Iterable
+from typing import Final
 
-logger = logging.getLogger("resp")
-
-CRLF = b"\r\n"
+CRLF: Final = b"\r\n"
 
 
 def _single_line(text: str) -> bytes:
