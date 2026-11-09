@@ -5,9 +5,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
-from mini_redis.resp import array, bulk_string, error_reply, simple_string
+from mini_redis.resp import Reply, array, bulk_string, error_reply, simple_string
 
-Handler = Callable[[list[bytes]], bytes]
+Handler = Callable[[list[bytes]], Reply]
 
 logger = logging.getLogger("mini_redis")
 
@@ -61,7 +61,7 @@ def _quoted_arguments(args: list[bytes]) -> str:
     return shown
 
 
-def ping(args: list[bytes]) -> bytes:
+def ping(args: list[bytes]) -> Reply:
     r"""PING replies PONG, or echoes its one argument back.
 
     >>> ping([])
@@ -74,7 +74,7 @@ def ping(args: list[bytes]) -> bytes:
     return simple_string("PONG")
 
 
-def command_stub(args: list[bytes]) -> bytes:
+def command_stub(args: list[bytes]) -> Reply:
     r"""COMMAND (also `COMMAND DOCS`) answers with an empty list of commands.
 
     redis-cli asks for this on startup to build its hints and accepts an empty
@@ -92,7 +92,7 @@ COMMANDS: dict[bytes, CommandSpec] = {
 }
 
 
-def unknown_command(command: list[bytes]) -> bytes:
+def unknown_command(command: list[bytes]) -> Reply:
     r"""Same wording as real Redis, which also shows the arguments it was given.
 
     >>> unknown_command([b"FOO"])
@@ -107,7 +107,7 @@ def unknown_command(command: list[bytes]) -> bytes:
     return error_reply(message)
 
 
-def execute(command: list[bytes]) -> bytes:
+def execute(command: list[bytes]) -> Reply:
     r"""Run one command and return the bytes of its reply.
 
     The name is case-insensitive. The argument count is checked before the

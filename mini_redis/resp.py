@@ -1,9 +1,14 @@
 """RESP2 encoder: builds the replies sent to clients."""
 
 from collections.abc import Iterable
-from typing import Final
+from typing import Final, NewType
 
 CRLF: Final = b"\r\n"
+
+# Bytes that are already RESP-encoded. Only the encoders below create one, so the
+# type checker rejects raw bytes (say, a stored value) where a reply is expected,
+# for example as an item of `array`.
+Reply = NewType("Reply", bytes)
 
 
 def _single_line(text: str) -> bytes:
@@ -14,15 +19,15 @@ def _single_line(text: str) -> bytes:
     """
     return text.replace("\r", " ").replace("\n", " ").encode()
 
-def simple_string(text: str) -> bytes:
+def simple_string(text: str) -> Reply:
     r"""Encode a short status reply such as +OK or +PONG.
 
     >>> simple_string("OK")
     b'+OK\r\n'
     """
-    return b"+" + _single_line(text) + CRLF
+    return Reply(b"+" + _single_line(text) + CRLF)
 
-def error_reply(message: str, code: str = "ERR") -> bytes:
+def error_reply(message: str, code: str = "ERR") -> Reply:
     r"""Encode an error reply; the code defaults to ERR.
 
     >>> error_reply("unknown command 'FOO'")
@@ -30,9 +35,9 @@ def error_reply(message: str, code: str = "ERR") -> bytes:
     >>> error_reply("wrong kind of value", code="WRONGTYPE")
     b'-WRONGTYPE wrong kind of value\r\n'
     """
-    return b"-" + _single_line(f"{code} {message}") + CRLF
+    return Reply(b"-" + _single_line(f"{code} {message}") + CRLF)
 
-def integer(number: int) -> bytes:
+def integer(number: int) -> Reply:
     r"""Encode an integer reply.
 
     >>> integer(42)
@@ -46,9 +51,9 @@ def integer(number: int) -> bytes:
     >>> integer(True)
     b':1\r\n'
     """
-    return b":" + str(int(number)).encode() + CRLF
+    return Reply(b":" + str(int(number)).encode() + CRLF)
 
-def bulk_string(data: bytes | None) -> bytes:
+def bulk_string(data: bytes | None) -> Reply:
     r"""None encodes as the null bulk string, which differs from an empty one.
 
     A bulk string is its length, then the raw bytes:
@@ -66,10 +71,10 @@ def bulk_string(data: bytes | None) -> bytes:
     b'$4\r\na\r\nb\r\n'
     """
     if data is None:
-        return b"$-1" + CRLF
-    return b"$" + str(len(data)).encode() + CRLF + data + CRLF
+        return Reply(b"$-1" + CRLF)
+    return Reply(b"$" + str(len(data)).encode() + CRLF + data + CRLF)
 
-def array(encoded_items: Iterable[bytes]) -> bytes:
+def array(encoded_items: Iterable[Reply]) -> Reply:
     r"""Takes items that are already RESP-encoded.
 
     >>> array([bulk_string(b"a"), integer(1)])
@@ -78,4 +83,4 @@ def array(encoded_items: Iterable[bytes]) -> bytes:
     b'*0\r\n'
     """
     items = list(encoded_items)
-    return b"*" + str(len(items)).encode() + CRLF + b"".join(items)
+    return Reply(b"*" + str(len(items)).encode() + CRLF + b"".join(items))
