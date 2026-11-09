@@ -95,6 +95,7 @@ def test_a_failing_handler_gives_an_error_reply_and_logs_the_traceback(monkeypat
 
     assert reply == b"-ERR internal error\r\n"
     assert "ZeroDivisionError" in caplog.text  # the detail stays in the server log
+    assert [record.getMessage() for record in caplog.records] == ["command b'BOOM' failed"]
 
 
 @pytest.mark.parametrize(
@@ -106,6 +107,8 @@ def test_a_failing_handler_gives_an_error_reply_and_logs_the_traceback(monkeypat
         ([b"a" * 100, b"b" * 300], b"'" + b"a" * 100 + b"' '" + b"b" * 25 + b"' "),
         # once the limit is reached, later arguments are not shown at all
         ([b"a" * 300, b"c"], b"'" + b"a" * 128 + b"' "),
+        # exactly full (125 + the 3 quote/space characters == 128): nothing more is shown
+        ([b"a" * 125, b"c"], b"'" + b"a" * 125 + b"' "),
     ],
 )
 def test_unknown_command_echo_of_long_arguments_is_cut_like_real_redis(args, echoed):
@@ -123,7 +126,7 @@ def test_unknown_command_echo_of_long_arguments_is_cut_like_real_redis(args, ech
     ],
 )
 def test_command_spec_rejects_impossible_argument_counts(min_args, max_args):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=f"min_args={min_args}, max_args={max_args}"):
         CommandSpec(lambda args: b"", min_args=min_args, max_args=max_args)
 
 

@@ -62,24 +62,35 @@ async def test_command_delivered_one_byte_at_a_time():
 
 
 @pytest.mark.parametrize(
-    "data",
+    ("data", "message"),
     [
-        b"hello\r\n",  # inline commands are not supported
-        b"*x\r\n",
-        b"*+1\r\n",  # int() would accept this, the protocol does not
-        b"*-1\r\n",
-        b"*99999999\r\n",  # more arguments than the limit
-        b"*1\r\n:4\r\n",  # element is not a bulk string
-        b"*1\r\n$x\r\n",
-        b"*1\r\n$-1\r\n",
-        b"*1\r\n$999999999999\r\n",  # bigger than the bulk limit
-        b"*1\r\n$3\r\nabcde\r\n",  # payload not followed by CRLF
-        b"*" + b"1" * 70_000,  # header line never ends
+        (b"hello\r\n", "expected '*', got b'h'"),  # inline commands are not supported
+        (b"*x\r\n", "invalid length"),
+        (b"*+1\r\n", "invalid length"),  # int() would accept this, the protocol does not
+        (b"*-1\r\n", "invalid length"),
+        (b"*99999999\r\n", "invalid length"),  # more arguments than the limit
+        (b"*1\r\n:4\r\n", "expected '$', got b':'"),  # element is not a bulk string
+        (b"*1\r\n$x\r\n", "invalid length"),
+        (b"*1\r\n$-1\r\n", "invalid length"),
+        (b"*1\r\n$999999999999\r\n", "invalid length"),  # bigger than the bulk limit
+        (b"*1\r\n$3\r\nabcde\r\n", "bulk string is not terminated by CRLF"),
+        (b"*" + b"1" * 70_000, "line too long"),  # header line never ends
     ],
 )
-async def test_malformed_input_raises_protocol_error(data):
-    with pytest.raises(ProtocolError):
+async def test_malformed_input_raises_protocol_error(data, message):
+    with pytest.raises(ProtocolError) as error:
         await read_commands(data)
+
+    assert str(error.value) == message  # the text is what ends up in the server log
+
+
+def test_a_length_of_exactly_the_digit_limit_is_accepted_and_one_more_is_not():
+    ten_digits = b"9" * parser.MAX_LENGTH_DIGITS
+    eleven_digits = b"9" * (parser.MAX_LENGTH_DIGITS + 1)
+
+    assert parser._parse_length(ten_digits, maximum=10**11) == int(ten_digits)
+    with pytest.raises(ProtocolError, match="invalid length"):
+        parser._parse_length(eleven_digits, maximum=10**12)
 
 
 async def test_command_exactly_at_the_size_limit_is_accepted(monkeypatch):
