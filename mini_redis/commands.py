@@ -1,12 +1,17 @@
 """Command dispatch: turns a parsed command into the bytes of its reply."""
 
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
 from mini_redis.exceptions import CommandError
+from mini_redis.requests import (
+    CommandInfoRequest,
+    GetRequest,
+    PingRequest,
+    SetRequest,
+)
 from mini_redis.resp import Reply, array, bulk_string, error_reply, simple_string
 from mini_redis.store import Store
 
@@ -17,15 +22,6 @@ logger = logging.getLogger("mini_redis")
 
 # Like real Redis, never echo an unbounded amount of client data back.
 MAX_ECHOED_LENGTH: Final = 128
-
-INT64_MIN: Final = -(2**63)
-INT64_MAX: Final = 2**63 - 1
-# Redis counts expiry in milliseconds in an int64, so more seconds than this overflow.
-MAX_EXPIRE_SECONDS: Final = INT64_MAX // 1000
-
-# Redis's number format: no "+", no leading zeros, no spaces. int() is more lenient.
-_INTEGER = re.compile(rb"0|-?[1-9][0-9]*")
-_NOT_AN_INTEGER = "value is not an integer or out of range"
 
 
 @dataclass(frozen=True)
@@ -74,114 +70,79 @@ def _quoted_arguments(args: list[bytes]) -> str:
     return shown
 
 
-def ping(store: Store, args: list[bytes]) -> Reply:
-    r"""PING replies PONG, or echoes its one argument back.
+def typed[Request](
+    parse: Callable[[list[bytes]], Request],
+    run: Callable[[Store, Request], Reply],
+) -> Handler:
+    r"""Join an argument parser to the handler that takes what it produces.
 
-    >>> ping(Store(), [])
+    >>> handler = typed(GetRequest.from_arguments, get_value)
+    >>> handler(Store(), [b"k"])
+    b'$-1\r\n'
+    """
+
+    def handler(store: Store, args: list[bytes]) -> Reply:
+        return run(store, parse(args))
+
+    return handler
+
+
+def ping(store: Store, request: PingRequest) -> Reply:
+    r"""PING replies PONG, or echoes its message back.
+
+    >>> ping(Store(), PingRequest(None))
     b'+PONG\r\n'
-    >>> ping(Store(), [b"hello"])
+    >>> ping(Store(), PingRequest(b"hello"))
     b'$5\r\nhello\r\n'
     """
-    if args:
-        return bulk_string(args[0])
+    if request.message is not None:
+        return bulk_string(request.message)
     return simple_string("PONG")
 
 
-def command_stub(store: Store, args: list[bytes]) -> Reply:
+def command_stub(store: Store, request: CommandInfoRequest) -> Reply:
     r"""COMMAND (also `COMMAND DOCS`) answers with an empty list of commands.
 
     redis-cli asks for this on startup to build its hints and accepts an empty
     answer; it just shows no hints.
 
-    >>> command_stub(Store(), [b"DOCS"])
+    >>> command_stub(Store(), CommandInfoRequest())
     b'*0\r\n'
     """
     return array([])
 
 
-def parse_integer(data: bytes) -> int:
-    """Read a signed 64-bit integer the way Redis does, or raise CommandError.
-
-    >>> parse_integer(b"-12")
-    -12
-    >>> parse_integer(b"+12")
-    Traceback (most recent call last):
-        ...
-    mini_redis.exceptions.CommandError: value is not an integer or out of range
-    """
-    if _INTEGER.fullmatch(data) is None:
-        raise CommandError(_NOT_AN_INTEGER)
-    number = int(data)
-    if not INT64_MIN <= number <= INT64_MAX:
-        raise CommandError(_NOT_AN_INTEGER)
-    return number
-
-
-def _parse_set_options(options: list[bytes]) -> int | None:
-    """The seconds from the last `EX seconds` in SET's options, or None.
-
-    Like Redis, the whole option list is checked for syntax first, and only then
-    is the number looked at.
-
-    >>> _parse_set_options([])
-    >>> _parse_set_options([b"ex", b"10"])
-    10
-    >>> _parse_set_options([b"EX", b"abc", b"FOO"])
-    Traceback (most recent call last):
-        ...
-    mini_redis.exceptions.CommandError: syntax error
-    """
-    seconds_text = None
-    remaining = iter(options)
-    for option in remaining:
-        if option.upper() != b"EX":
-            raise CommandError("syntax error")
-        seconds_text = next(remaining, None)  # the number that follows EX
-        if seconds_text is None:
-            raise CommandError("syntax error")
-    if seconds_text is None:
-        return None
-    seconds = parse_integer(seconds_text)
-    if not 0 < seconds <= MAX_EXPIRE_SECONDS:
-        raise CommandError("invalid expire time in 'set' command")
-    return seconds
-
-
-def set_value(store: Store, args: list[bytes]) -> Reply:
+def set_value(store: Store, request: SetRequest) -> Reply:
     r"""SET key value [EX seconds] stores the value and replies OK.
 
     >>> store = Store()
-    >>> set_value(store, [b"k", b"v"])
+    >>> set_value(store, SetRequest(b"k", b"v"))
     b'+OK\r\n'
     >>> store.get(b"k")
     b'v'
-    >>> set_value(store, [b"k", b"v", b"EX", b"10"])
-    b'+OK\r\n'
     """
-    key, value, *options = args
-    store.set(key, value, expire_in=_parse_set_options(options))
+    store.set(request.key, request.value, expire_in=request.expire_in)
     return simple_string("OK")
 
 
-def get_value(store: Store, args: list[bytes]) -> Reply:
+def get_value(store: Store, request: GetRequest) -> Reply:
     r"""GET key replies with the value, or the null bulk string if there is none.
 
     >>> store = Store()
-    >>> get_value(store, [b"k"])
+    >>> get_value(store, GetRequest(b"k"))
     b'$-1\r\n'
     >>> store.set(b"k", b"v")
-    >>> get_value(store, [b"k"])
+    >>> get_value(store, GetRequest(b"k"))
     b'$1\r\nv\r\n'
     """
-    (key,) = args
-    return bulk_string(store.get(key))
+    return bulk_string(store.get(request.key))
 
 
 COMMANDS: dict[bytes, CommandSpec] = {
-    b"PING": CommandSpec(ping, max_args=1),
-    b"COMMAND": CommandSpec(command_stub),
-    b"SET": CommandSpec(set_value, min_args=2),
-    b"GET": CommandSpec(get_value, min_args=1, max_args=1),
+    b"PING": CommandSpec(typed(PingRequest.from_arguments, ping), max_args=1),
+    b"COMMAND": CommandSpec(typed(CommandInfoRequest.from_arguments, command_stub)),
+    b"SET": CommandSpec(typed(SetRequest.from_arguments, set_value), min_args=2),
+    b"GET": CommandSpec(typed(GetRequest.from_arguments, get_value), min_args=1, max_args=1),
 }
 
 

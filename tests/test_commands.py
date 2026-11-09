@@ -241,43 +241,17 @@ def test_when_ex_is_given_twice_the_last_one_wins(store, clock):
 @pytest.mark.parametrize(
     ("options", "message"),
     [
-        ([b"EX"], "syntax error"),  # EX without a number
         ([b"FOO"], "syntax error"),
-        ([b"extra"], "syntax error"),
-        ([b"EX", b"10", b"FOO"], "syntax error"),
-        ([b"FOO", b"EX", b"abc"], "syntax error"),
-        # syntax is checked before the number, as in real Redis
-        ([b"EX", b"abc", b"FOO"], "syntax error"),
-        ([b"EX", b"0", b"FOO"], "syntax error"),
         ([b"EX", b"abc"], "value is not an integer or out of range"),
-        ([b"EX", b"1.5"], "value is not an integer or out of range"),
-        ([b"EX", b"+5"], "value is not an integer or out of range"),
-        ([b"EX", b"05"], "value is not an integer or out of range"),
-        ([b"EX", b"-0"], "value is not an integer or out of range"),
-        ([b"EX", b""], "value is not an integer or out of range"),
-        ([b"EX", b"99999999999999999999"], "value is not an integer or out of range"),
         ([b"EX", b"0"], "invalid expire time in 'set' command"),
-        ([b"EX", b"-1"], "invalid expire time in 'set' command"),
-        ([b"EX", b"99999999999999999"], "invalid expire time in 'set' command"),
-        ([b"EX", b"9223372036854775807"], "invalid expire time in 'set' command"),
-        # only the last EX is checked
-        ([b"EX", b"10", b"EX", b"abc"], "value is not an integer or out of range"),
-        ([b"EX", b"10", b"EX", b"0"], "invalid expire time in 'set' command"),
     ],
 )
-def test_set_rejects_bad_options_with_the_same_errors_as_real_redis(store, options, message):
+def test_a_set_with_bad_options_gets_the_error_and_stores_nothing(store, options, message):
+    # every case of the argument checking is in test_requests.py; this is the wiring
     reply = execute(store, [b"SET", b"k", b"v", *options])
 
     assert reply == f"-ERR {message}\r\n".encode()
-    assert store.get(b"k") is None  # a rejected SET stores nothing
-
-
-def test_the_largest_accepted_expiry_is_accepted_and_one_more_is_not(store):
-    largest = commands.MAX_EXPIRE_SECONDS
-
-    assert execute(store, [b"SET", b"k", b"v", b"EX", b"%d" % largest]) == b"+OK\r\n"
-    too_big = execute(store, [b"SET", b"j", b"v", b"EX", b"%d" % (largest + 1)])
-    assert too_big == b"-ERR invalid expire time in 'set' command\r\n"
+    assert store.get(b"k") is None
 
 
 def test_a_handler_can_reject_a_call_with_a_client_error(store, monkeypatch, caplog):
@@ -290,17 +264,3 @@ def test_a_handler_can_reject_a_call_with_a_client_error(store, monkeypatch, cap
 
     assert reply == b"-ERR too picky\r\n"
     assert caplog.records == []  # the client's mistake, not a bug: nothing is logged
-
-
-@pytest.mark.parametrize("text", [b"0", b"7", b"-12", b"9223372036854775807", b"-9223372036854775808"])
-def test_parse_integer_accepts_plain_int64_numbers(text):
-    assert commands.parse_integer(text) == int(text)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [b"", b"-", b"+1", b"01", b"-0", b" 1", b"1 ", b"1\n", b"1_0", b"\xd9\xa1", b"9223372036854775808"],
-)
-def test_parse_integer_rejects_everything_else(text):
-    with pytest.raises(CommandError, match="not an integer or out of range"):
-        commands.parse_integer(text)

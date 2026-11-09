@@ -1,0 +1,136 @@
+"""Argument checking, tested on its own: no store, no clock, no replies."""
+
+import dataclasses
+
+import pytest
+
+from mini_redis import requests
+from mini_redis.exceptions import CommandError
+from mini_redis.requests import (
+    CommandInfoRequest,
+    GetRequest,
+    Int64,
+    PingRequest,
+    SetRequest,
+)
+
+NOT_AN_INTEGER = "value is not an integer or out of range"
+BAD_EXPIRE = "invalid expire time in 'set' command"
+
+
+def message_of(error: pytest.ExceptionInfo[CommandError]) -> str:
+    return str(error.value)
+
+
+@pytest.mark.parametrize("text", [b"0", b"7", b"-12", b"9223372036854775807", b"-9223372036854775808"])
+def test_int64_parse_accepts_plain_int64_numbers(text):
+    assert Int64.parse(text) == int(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [b"", b"-", b"+1", b"01", b"-0", b" 1", b"1 ", b"1\n", b"1_0", b"\xd9\xa1", b"9223372036854775808"],
+)
+def test_int64_parse_rejects_everything_else(text):
+    with pytest.raises(CommandError) as error:
+        Int64.parse(text)
+
+    assert message_of(error) == NOT_AN_INTEGER
+
+
+def test_int64_limits_are_those_of_a_signed_64_bit_integer():
+    assert (Int64.MIN, Int64.MAX) == (-(2**63), 2**63 - 1)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [([], None), ([b"hello"], b"hello"), ([b""], b"")],  # an empty message is not "no message"
+)
+def test_ping_request(arguments, message):
+    assert PingRequest.from_arguments(arguments) == PingRequest(message)
+
+
+def test_get_request():
+    assert GetRequest.from_arguments([b"k"]) == GetRequest(b"k")
+
+
+@pytest.mark.parametrize("arguments", [[], [b"DOCS"], [b"COUNT"], [b"INFO", b"get"]])
+def test_command_info_request_ignores_its_arguments(arguments):
+    assert CommandInfoRequest.from_arguments(arguments) == CommandInfoRequest()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([b"k", b"v"], SetRequest(b"k", b"v", expire_in=None)),
+        ([b"k", b"v", b"EX", b"10"], SetRequest(b"k", b"v", expire_in=10)),
+        ([b"k", b"v", b"ex", b"10"], SetRequest(b"k", b"v", expire_in=10)),  # case-insensitive
+        ([b"k", b"v", b"EX", b"1"], SetRequest(b"k", b"v", expire_in=1)),  # the smallest valid
+        ([b"k", b"v", b"EX", b"10", b"EX", b"100"], SetRequest(b"k", b"v", expire_in=100)),
+    ],
+)
+def test_set_request_from_valid_arguments(arguments, expected):
+    assert SetRequest.from_arguments(arguments) == expected
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ([b"EX"], "syntax error"),  # EX without a number
+        ([b"FOO"], "syntax error"),
+        ([b"extra"], "syntax error"),
+        ([b"EX", b"10", b"FOO"], "syntax error"),
+        ([b"FOO", b"EX", b"abc"], "syntax error"),
+        # syntax is checked before the number, as in real Redis
+        ([b"EX", b"abc", b"FOO"], "syntax error"),
+        ([b"EX", b"0", b"FOO"], "syntax error"),
+        ([b"EX", b"abc"], NOT_AN_INTEGER),
+        ([b"EX", b"1.5"], NOT_AN_INTEGER),
+        ([b"EX", b"+5"], NOT_AN_INTEGER),
+        ([b"EX", b"05"], NOT_AN_INTEGER),
+        ([b"EX", b"-0"], NOT_AN_INTEGER),
+        ([b"EX", b""], NOT_AN_INTEGER),
+        ([b"EX", b"99999999999999999999"], NOT_AN_INTEGER),
+        ([b"EX", b"0"], BAD_EXPIRE),
+        ([b"EX", b"-1"], BAD_EXPIRE),
+        ([b"EX", b"99999999999999999"], BAD_EXPIRE),
+        ([b"EX", b"9223372036854775807"], BAD_EXPIRE),
+        # only the last EX is checked
+        ([b"EX", b"10", b"EX", b"abc"], NOT_AN_INTEGER),
+        ([b"EX", b"10", b"EX", b"0"], BAD_EXPIRE),
+    ],
+)
+def test_set_request_rejects_bad_options_with_the_same_errors_as_real_redis(options, message):
+    with pytest.raises(CommandError) as error:
+        SetRequest.from_arguments([b"k", b"v", *options])
+
+    assert message_of(error) == message
+
+
+def test_the_largest_accepted_expiry_is_accepted_and_one_more_is_not():
+    largest = requests.MAX_EXPIRE_SECONDS
+
+    assert SetRequest.from_arguments([b"k", b"v", b"EX", b"%d" % largest]).expire_in == largest
+    with pytest.raises(CommandError) as error:
+        SetRequest.from_arguments([b"k", b"v", b"EX", b"%d" % (largest + 1)])
+    assert message_of(error) == BAD_EXPIRE
+
+
+@pytest.mark.parametrize("expire_in", [0, -1, requests.MAX_EXPIRE_SECONDS + 1])
+def test_a_set_request_cannot_be_built_with_an_impossible_expiry(expire_in):
+    with pytest.raises(CommandError) as error:
+        SetRequest(b"k", b"v", expire_in=expire_in)
+
+    assert message_of(error) == BAD_EXPIRE
+
+
+@pytest.mark.parametrize("expire_in", [None, 1, requests.MAX_EXPIRE_SECONDS])
+def test_a_set_request_can_be_built_with_a_possible_expiry(expire_in):
+    assert SetRequest(b"k", b"v", expire_in=expire_in).expire_in == expire_in
+
+
+def test_requests_are_immutable():
+    request = SetRequest(b"k", b"v", expire_in=None)
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        request.expire_in = 5  # type: ignore[misc]
