@@ -54,6 +54,10 @@ class Int64:
 MAX_EXPIRE_SECONDS: Final = Int64.MAX // 1000
 
 
+def _invalid_expire_time(command: str) -> CommandError:
+    return CommandError(f"invalid expire time in '{command}' command")
+
+
 @dataclass(frozen=True)
 class PingRequest:
     """PING [message]
@@ -85,35 +89,43 @@ class CommandInfoRequest:
 
 
 @dataclass(frozen=True)
-class GetRequest:
+class _KeyRequest:
+    """A command whose only argument is a key.
+
+    Each command still gets its own subclass: they are different types on
+    purpose, so the type checker rejects a parser paired with the wrong handler.
+    """
+
+    key: bytes
+
+    @classmethod
+    def from_arguments(cls, args: list[bytes]) -> Self:
+        (key,) = args
+        return cls(key)
+
+
+class GetRequest(_KeyRequest):
     """GET key
 
     >>> GetRequest.from_arguments([b"k"])
     GetRequest(key=b'k')
     """
 
-    key: bytes
 
-    @classmethod
-    def from_arguments(cls, args: list[bytes]) -> Self:
-        (key,) = args
-        return cls(key)
-
-
-@dataclass(frozen=True)
-class TtlRequest:
+class TtlRequest(_KeyRequest):
     """TTL key
 
     >>> TtlRequest.from_arguments([b"k"])
     TtlRequest(key=b'k')
     """
 
-    key: bytes
 
-    @classmethod
-    def from_arguments(cls, args: list[bytes]) -> Self:
-        (key,) = args
-        return cls(key)
+class IncrRequest(_KeyRequest):
+    """INCR key
+
+    >>> IncrRequest.from_arguments([b"counter"])
+    IncrRequest(key=b'counter')
+    """
 
 
 @dataclass(frozen=True)
@@ -136,28 +148,12 @@ class ExpireRequest:
 
     def __post_init__(self) -> None:
         if not -MAX_EXPIRE_SECONDS <= self.seconds <= MAX_EXPIRE_SECONDS:
-            raise CommandError("invalid expire time in 'expire' command")
+            raise _invalid_expire_time("expire")
 
     @classmethod
     def from_arguments(cls, args: list[bytes]) -> Self:
         key, seconds_text = args
         return cls(key, Int64.parse(seconds_text))
-
-
-@dataclass(frozen=True)
-class IncrRequest:
-    """INCR key
-
-    >>> IncrRequest.from_arguments([b"counter"])
-    IncrRequest(key=b'counter')
-    """
-
-    key: bytes
-
-    @classmethod
-    def from_arguments(cls, args: list[bytes]) -> Self:
-        (key,) = args
-        return cls(key)
 
 
 @dataclass(frozen=True)
@@ -198,7 +194,7 @@ class SetRequest:
 
     def __post_init__(self) -> None:
         if self.expire_in is not None and not 0 < self.expire_in <= MAX_EXPIRE_SECONDS:
-            raise CommandError("invalid expire time in 'set' command")
+            raise _invalid_expire_time("set")
 
     @classmethod
     def from_arguments(cls, args: list[bytes]) -> Self:

@@ -215,3 +215,12 @@ def test_an_expire_request_cannot_be_built_with_seconds_out_of_range(seconds):
 
 def test_ttl_request():
     assert TtlRequest.from_arguments([b"k"]) == TtlRequest(b"k")
+
+
+def test_key_only_requests_are_distinct_types_even_with_the_same_key():
+    # a GET request must never be mistaken for an INCR or TTL request
+    requests_for_k = [GetRequest(b"k"), IncrRequest(b"k"), TtlRequest(b"k")]
+
+    assert len({type(request) for request in requests_for_k}) == 3
+    assert GetRequest(b"k") != IncrRequest(b"k")
+    assert GetRequest(b"k") == GetRequest(b"k")
