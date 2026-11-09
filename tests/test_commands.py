@@ -388,3 +388,16 @@ def test_incr_of_an_expired_key_starts_over_with_no_expiry(store, clock):
 @pytest.mark.parametrize("command", [[b"INCR"], [b"INCR", b"a", b"b"]])
 def test_incr_takes_exactly_one_key(store, command):
     assert execute(store, command) == b"-ERR wrong number of arguments for 'incr' command\r\n"
+
+
+@pytest.mark.parametrize("name", sorted(commands.COMMANDS))
+@pytest.mark.parametrize("count", range(6))
+def test_every_command_handles_every_argument_count_without_an_internal_error(store, name, count):
+    # The table's bounds and each request's parsing must agree: a count the table lets
+    # through has to be one the parser copes with, or the client would get "internal error".
+    reply = execute(store, [name, *([b"x"] * count)])
+
+    if commands.COMMANDS[name].accepts(count):
+        assert reply != b"-ERR internal error\r\n"
+    else:
+        assert reply.startswith(b"-ERR wrong number of arguments for ")
