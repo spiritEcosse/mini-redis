@@ -299,3 +299,25 @@ def test_del_of_an_expired_key_replies_zero(store, clock):
 
 def test_del_needs_at_least_one_key(store):
     assert execute(store, [b"DEL"]) == b"-ERR wrong number of arguments for 'del' command\r\n"
+
+
+@pytest.mark.parametrize(
+    ("min_args", "max_args", "count", "accepted"),
+    [
+        (2, 2, 1, False),  # one too few
+        (2, 2, 2, True),  # exactly right
+        (2, 2, 3, False),  # one too many
+        (1, None, 0, False),
+        (1, None, 1, True),
+        (1, None, 1000, True),  # no upper limit
+        (0, 1, 0, True),
+        (0, 1, 1, True),
+        (0, 1, 2, False),
+    ],
+)
+def test_command_spec_accepts_only_argument_counts_within_its_bounds(
+    min_args, max_args, count, accepted
+):
+    spec = CommandSpec(lambda store, args: b"", min_args=min_args, max_args=max_args)
+
+    assert spec.accepts(count) is accepted

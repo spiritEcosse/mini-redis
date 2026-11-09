@@ -54,6 +54,15 @@ class CommandSpec:
                 f"impossible argument counts: min_args={self.min_args}, max_args={self.max_args}"
             )
 
+    def accepts(self, count: int) -> bool:
+        """Is this many arguments (after the command name) within the bounds?
+
+        >>> spec = CommandSpec(print, min_args=1, max_args=2)
+        >>> [spec.accepts(count) for count in (0, 1, 2, 3)]
+        [False, True, True, False]
+        """
+        return count >= self.min_args and (self.max_args is None or count <= self.max_args)
+
 
 def _echo(data: bytes, limit: int = MAX_ECHOED_LENGTH) -> str:
     return data[:limit].decode(errors="replace")
@@ -207,7 +216,7 @@ def execute(store: Store, command: list[bytes]) -> Reply:
     spec = COMMANDS.get(key)
     if spec is None:
         return unknown_command(command)
-    if len(args) < spec.min_args or (spec.max_args is not None and len(args) > spec.max_args):
+    if not spec.accepts(len(args)):
         return error_reply(f"wrong number of arguments for '{key.decode().lower()}' command")
     try:
         return spec.handler(store, args)
