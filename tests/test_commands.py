@@ -321,3 +321,70 @@ def test_command_spec_accepts_only_argument_counts_within_its_bounds(
     spec = CommandSpec(lambda store, args: b"", min_args=min_args, max_args=max_args)
 
     assert spec.accepts(count) is accepted
+
+
+def test_incr_of_a_missing_key_starts_from_zero(store):
+    assert execute(store, [b"INCR", b"n"]) == b":1\r\n"
+    assert execute(store, [b"incr", b"n"]) == b":2\r\n"  # command names are case-insensitive
+    assert execute(store, [b"GET", b"n"]) == b"$1\r\n2\r\n"  # stored as text, like any value
+
+
+def test_incr_adds_one_to_a_number_set_by_the_client(store):
+    execute(store, [b"SET", b"n", b"-5"])
+
+    assert execute(store, [b"INCR", b"n"]) == b":-4\r\n"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [b"abc", b"", b" 1", b"01", b"+5", b"1.5", b"99999999999999999999", b"-0"],
+)
+def test_incr_of_a_value_that_is_not_an_integer_is_an_error_and_changes_nothing(store, stored):
+    execute(store, [b"SET", b"n", stored])
+
+    reply = execute(store, [b"INCR", b"n"])
+
+    assert reply == b"-ERR value is not an integer or out of range\r\n"
+    assert store.get(b"n") == stored
+
+
+def test_incr_at_the_largest_integer_is_an_overflow_error_and_changes_nothing(store):
+    execute(store, [b"SET", b"n", b"9223372036854775806"])
+
+    assert execute(store, [b"INCR", b"n"]) == b":9223372036854775807\r\n"  # still fits
+    reply = execute(store, [b"INCR", b"n"])
+
+    assert reply == b"-ERR increment or decrement would overflow\r\n"
+    assert store.get(b"n") == b"9223372036854775807"
+
+
+def test_incr_of_the_smallest_integer_works(store):
+    execute(store, [b"SET", b"n", b"-9223372036854775808"])
+
+    assert execute(store, [b"INCR", b"n"]) == b":-9223372036854775807\r\n"
+
+
+def test_incr_keeps_the_expiry_of_the_key(store, clock):
+    execute(store, [b"SET", b"n", b"5", b"EX", b"10"])
+
+    execute(store, [b"INCR", b"n"])
+
+    clock.advance(9)
+    assert execute(store, [b"GET", b"n"]) == b"$1\r\n6\r\n"
+    clock.advance(2)
+    assert execute(store, [b"GET", b"n"]) == b"$-1\r\n"
+
+
+def test_incr_of_an_expired_key_starts_over_with_no_expiry(store, clock):
+    execute(store, [b"SET", b"n", b"41", b"EX", b"1"])
+    clock.advance(2)
+
+    assert execute(store, [b"INCR", b"n"]) == b":1\r\n"
+
+    clock.advance(1000)
+    assert execute(store, [b"GET", b"n"]) == b"$1\r\n1\r\n"
+
+
+@pytest.mark.parametrize("command", [[b"INCR"], [b"INCR", b"a", b"b"]])
+def test_incr_takes_exactly_one_key(store, command):
+    assert execute(store, command) == b"-ERR wrong number of arguments for 'incr' command\r\n"

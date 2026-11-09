@@ -10,6 +10,7 @@ from mini_redis.requests import (
     CommandInfoRequest,
     DelRequest,
     GetRequest,
+    IncrRequest,
     Int64,
     PingRequest,
     SetRequest,
@@ -70,6 +71,10 @@ def test_del_request_keys_are_immutable():
     arguments.append(b"c")  # changing the caller's list must not change the request
 
     assert request.keys == (b"a", b"b")
+
+
+def test_incr_request():
+    assert IncrRequest.from_arguments([b"counter"]) == IncrRequest(b"counter")
 
 
 def test_get_request():

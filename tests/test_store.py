@@ -164,3 +164,31 @@ def test_reading_a_deleted_key_after_its_old_deadline_is_just_a_miss(store, cloc
 
     assert store.get(b"k") is None
     assert store.delete(b"k") is False
+
+
+def test_update_creates_a_missing_key_that_never_expires(store, clock):
+    store.update(b"k", b"1")
+
+    clock.advance(1000)
+    assert store.get(b"k") == b"1"
+
+
+def test_update_replaces_the_value_and_keeps_the_expiry(store, clock):
+    store.set(b"k", b"old", expire_in=10)
+
+    store.update(b"k", b"new")
+
+    clock.advance(9)
+    assert store.get(b"k") == b"new"
+    clock.advance(2)
+    assert store.get(b"k") is None  # the deadline set before the update still applies
+
+
+def test_update_of_an_expired_key_starts_fresh_without_the_old_deadline(store, clock):
+    store.set(b"k", b"old", expire_in=1)
+    clock.advance(2)
+
+    store.update(b"k", b"new")
+
+    clock.advance(1000)
+    assert store.get(b"k") == b"new"

@@ -52,6 +52,19 @@ class Store:
         else:
             self._expires_at[key] = self._clock() + expire_in
 
+    def update(self, key: bytes, value: bytes) -> None:
+        """Replace the value but keep the key's expiry (unlike `set`, which clears it).
+
+        A missing key, or one that already expired, is created fresh with no expiry.
+
+        >>> store = Store()
+        >>> store.update(b"n", b"1")
+        >>> store.get(b"n")
+        b'1'
+        """
+        self.get(key)  # first drops an expired key, so it cannot pass its old deadline on
+        self._data[key] = value
+
     def delete(self, key: bytes) -> bool:
         """Remove the key and its expiry. True if there was a live key to remove.
 

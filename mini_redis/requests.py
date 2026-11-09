@@ -101,6 +101,22 @@ class GetRequest:
 
 
 @dataclass(frozen=True)
+class IncrRequest:
+    """INCR key
+
+    >>> IncrRequest.from_arguments([b"counter"])
+    IncrRequest(key=b'counter')
+    """
+
+    key: bytes
+
+    @classmethod
+    def from_arguments(cls, args: list[bytes]) -> Self:
+        (key,) = args
+        return cls(key)
+
+
+@dataclass(frozen=True)
 class DelRequest:
     """DEL key [key ...]
 

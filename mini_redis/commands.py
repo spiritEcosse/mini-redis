@@ -10,6 +10,8 @@ from mini_redis.requests import (
     CommandInfoRequest,
     DelRequest,
     GetRequest,
+    IncrRequest,
+    Int64,
     PingRequest,
     SetRequest,
 )
@@ -168,12 +170,33 @@ def del_keys(store: Store, request: DelRequest) -> Reply:
     return integer(sum(store.delete(key) for key in request.keys))
 
 
+def incr_value(store: Store, request: IncrRequest) -> Reply:
+    r"""INCR key adds 1 to the number stored at the key and replies with the result.
+
+    A missing key counts as 0. Whether the stored text is a number can only be
+    known from the data, so this check lives here and not in the request.
+
+    >>> store = Store()
+    >>> incr_value(store, IncrRequest(b"n"))
+    b':1\r\n'
+    >>> incr_value(store, IncrRequest(b"n"))
+    b':2\r\n'
+    """
+    stored = store.get(request.key)
+    number = 0 if stored is None else Int64.parse(stored)
+    if number == Int64.MAX:
+        raise CommandError("increment or decrement would overflow")
+    store.update(request.key, b"%d" % (number + 1))
+    return integer(number + 1)
+
+
 COMMANDS: dict[bytes, CommandSpec] = {
     b"PING": CommandSpec(typed(PingRequest.from_arguments, ping), max_args=1),
     b"COMMAND": CommandSpec(typed(CommandInfoRequest.from_arguments, command_stub)),
     b"SET": CommandSpec(typed(SetRequest.from_arguments, set_value), min_args=2),
     b"GET": CommandSpec(typed(GetRequest.from_arguments, get_value), min_args=1, max_args=1),
     b"DEL": CommandSpec(typed(DelRequest.from_arguments, del_keys), min_args=1),
+    b"INCR": CommandSpec(typed(IncrRequest.from_arguments, incr_value), min_args=1, max_args=1),
 }
 
 

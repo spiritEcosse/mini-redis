@@ -94,3 +94,9 @@ async def test_del_over_one_connection(server_port):
 
     # the last reply is an error, which redis-cli follows with a blank line
     assert output == "OK\nOK\n2\n\nERR wrong number of arguments for 'del' command\n\n"
+
+
+async def test_incr_over_one_connection(server_port):
+    output = await redis_cli(server_port, stdin=b"incr n\nincr n\nset s abc\nincr s\nget n\n")
+
+    assert output == "1\n2\nOK\nERR value is not an integer or out of range\n\n2\n"

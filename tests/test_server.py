@@ -98,6 +98,13 @@ async def test_del_over_the_wire(server_port):
     await exchange(server_port, set_a + del_a_b + get_a, b"+OK\r\n:1\r\n$-1\r\n")
 
 
+async def test_incr_over_the_wire(server_port):
+    incr_n = b"*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n"
+    get_n = b"*2\r\n$3\r\nGET\r\n$1\r\nn\r\n"
+
+    await exchange(server_port, incr_n + incr_n + get_n, b":1\r\n:2\r\n$1\r\n2\r\n")
+
+
 async def test_empty_command_is_skipped_without_a_reply(server_port):
     await exchange(server_port, b"*0\r\n" + PING, b"+PONG\r\n")
 
