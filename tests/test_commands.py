@@ -534,3 +534,53 @@ def test_expire_with_one_second_keeps_the_key_for_a_second(store, clock):
     assert execute(store, [b"GET", b"k"]) == b"$1\r\nv\r\n"
     clock.advance(2)
     assert execute(store, [b"GET", b"k"]) == b"$-1\r\n"
+
+
+def test_lpush_replies_with_the_length_of_the_list(store):
+    assert execute(store, [b"LPUSH", b"k", b"a", b"b", b"c"]) == b":3\r\n"
+    assert execute(store, [b"lpush", b"k", b"d"]) == b":4\r\n"
+    assert store.get_list(b"k") == (b"d", b"c", b"b", b"a")
+
+
+@pytest.mark.parametrize("command", [[b"LPUSH"], [b"LPUSH", b"k"]])
+def test_lpush_needs_a_key_and_at_least_one_value(store, command):
+    assert execute(store, command) == b"-ERR wrong number of arguments for 'lpush' command\r\n"
+
+
+WRONGTYPE = b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+
+
+def test_get_and_incr_of_a_list_are_wrongtype_errors_and_change_nothing(store):
+    execute(store, [b"LPUSH", b"k", b"1"])
+
+    assert execute(store, [b"GET", b"k"]) == WRONGTYPE
+    assert execute(store, [b"INCR", b"k"]) == WRONGTYPE
+    assert store.get_list(b"k") == (b"1",)
+
+
+def test_lpush_onto_a_string_is_a_wrongtype_error_and_changes_nothing(store):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"LPUSH", b"k", b"x"]) == WRONGTYPE
+    assert store.get(b"k") == b"v"
+
+
+def test_set_replaces_a_list_and_del_expire_ttl_work_on_it(store):
+    execute(store, [b"LPUSH", b"l", b"a"])
+
+    assert execute(store, [b"EXPIRE", b"l", b"50"]) == b":1\r\n"
+    assert execute(store, [b"TTL", b"l"]) == b":50\r\n"
+    assert execute(store, [b"DEL", b"l"]) == b":1\r\n"
+
+    execute(store, [b"LPUSH", b"l", b"a"])
+    assert execute(store, [b"SET", b"l", b"v"]) == b"+OK\r\n"
+    assert execute(store, [b"GET", b"l"]) == b"$1\r\nv\r\n"
+
+
+def test_lpush_keeps_the_ttl_of_the_list(store):
+    execute(store, [b"LPUSH", b"l", b"a"])
+    execute(store, [b"EXPIRE", b"l", b"100"])
+
+    execute(store, [b"LPUSH", b"l", b"b"])
+
+    assert execute(store, [b"TTL", b"l"]) == b":100\r\n"

@@ -13,6 +13,7 @@ from mini_redis.requests import (
     GetRequest,
     IncrRequest,
     Int64,
+    LpushRequest,
     PingRequest,
     SetRequest,
     TtlRequest,
@@ -224,3 +225,17 @@ def test_key_only_requests_are_distinct_types_even_with_the_same_key():
     assert len({type(request) for request in requests_for_k}) == 3
     assert GetRequest(b"k") != IncrRequest(b"k")
     assert GetRequest(b"k") == GetRequest(b"k")
+
+
+def test_lpush_takes_a_key_and_the_values_in_the_order_given():
+    request = LpushRequest.from_arguments([b"k", b"a", b"b"])
+
+    assert request == LpushRequest(b"k", (b"a", b"b"))
+
+
+def test_lpush_values_are_kept_as_a_tuple_so_the_request_cannot_change():
+    request = LpushRequest.from_arguments([b"k", b"a"])
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        request.values = (b"z",)  # type: ignore[misc]
+    assert isinstance(request.values, tuple)

@@ -11,6 +11,10 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final
 
+from mini_redis.exceptions import WrongTypeError
+
+type Value = bytes | tuple[bytes, ...]  # a string, or a list with its first element first
+
 Clock = Callable[[], float]  # seconds; only differences matter, so monotonic is right
 
 
@@ -25,12 +29,15 @@ class Ttl(Enum):
 class _Entry:
     """What one key holds: its value and the moment it stops existing."""
 
-    value: bytes
+    value: Value
     expires_at: float | None = None  # None means the key never expires
 
 
 class Store:
-    """Maps keys to values. Keys and values are raw bytes.
+    """Maps keys to values. Keys are raw bytes; a value is a string (bytes) or a list.
+
+    Asking for the wrong kind of value raises WrongTypeError. A list is a tuple,
+    so like everything else here it is replaced, never changed.
 
     A key can expire. Expiry is lazy and active: reading an expired key hides it
     and drops it, and `remove_expired` (run regularly by the sweeper) drops the
@@ -71,7 +78,50 @@ class Store:
     def get(self, key: bytes) -> bytes | None:
         """The value of the key, or None when there is no such key or it expired."""
         entry = self._live_entry(key)
-        return None if entry is None else entry.value
+        if entry is None:
+            return None
+        if not isinstance(entry.value, bytes):
+            raise WrongTypeError
+        return entry.value
+
+    def get_list(self, key: bytes) -> tuple[bytes, ...]:
+        """The list the key holds, first element first. Empty when there is no such key.
+
+        >>> store = Store()
+        >>> store.push_left(b"k", (b"a", b"b"))
+        2
+        >>> store.get_list(b"k")
+        (b'b', b'a')
+        """
+        entry = self._live_entry(key)
+        if entry is None:
+            return ()
+        if isinstance(entry.value, bytes):
+            raise WrongTypeError
+        return entry.value
+
+    def push_left(self, key: bytes, values: tuple[bytes, ...]) -> int:
+        """Put the values in front of the list, one by one, so the last ends up first.
+
+        Makes the list when there is none and keeps the expiry of an existing
+        one. Returns the new length of the list.
+
+        >>> store = Store()
+        >>> store.push_left(b"k", (b"a",)), store.push_left(b"k", (b"b", b"c"))
+        (1, 3)
+        """
+        entry = self._live_entry(key)
+        if entry is None:
+            current: tuple[bytes, ...] = ()
+            expires_at = None
+        elif isinstance(entry.value, bytes):
+            raise WrongTypeError
+        else:
+            current, expires_at = entry.value, entry.expires_at
+        pushed = (*reversed(values), *current)  # one copy per command, not per value
+        # Written directly, not through _put: the deadline is unchanged.
+        self._entries[key] = _Entry(pushed, expires_at)
+        return len(pushed)
 
     def set(self, key: bytes, value: bytes, expire_in: float | None = None) -> None:
         """Store the value, replacing what the key held, including its expiry.
@@ -92,6 +142,8 @@ class Store:
         b'1'
         """
         entry = self._live_entry(key)
+        if entry is not None and not isinstance(entry.value, bytes):
+            raise WrongTypeError
         expires_at = None if entry is None else entry.expires_at
         # Written directly, not through _put: the deadline is unchanged, so the
         # key's pair in the schedule is still the right one.
@@ -174,7 +226,7 @@ class Store:
                 del self._entries[key]
         return steps
 
-    def _put(self, key: bytes, value: bytes, expires_at: float | None) -> None:
+    def _put(self, key: bytes, value: Value, expires_at: float | None) -> None:
         """Write the entry, then schedule its deadline. The order matters:
         _schedule may rebuild the schedule from the entries, which must already
         include this one."""

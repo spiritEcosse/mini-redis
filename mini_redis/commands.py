@@ -13,6 +13,7 @@ from mini_redis.requests import (
     GetRequest,
     IncrRequest,
     Int64,
+    LpushRequest,
     PingRequest,
     SetRequest,
     TtlRequest,
@@ -192,6 +193,20 @@ def incr_value(store: Store, request: IncrRequest) -> Reply:
     return integer(number + 1)
 
 
+def lpush_values(store: Store, request: LpushRequest) -> Reply:
+    r"""LPUSH key value [value ...] puts the values in front of the list at the key.
+
+    Replies with the length of the list. The last value ends up first.
+
+    >>> store = Store()
+    >>> lpush_values(store, LpushRequest(b"k", (b"a", b"b")))
+    b':2\r\n'
+    >>> store.get_list(b"k")
+    (b'b', b'a')
+    """
+    return integer(store.push_left(request.key, request.values))
+
+
 def expire_key(store: Store, request: ExpireRequest) -> Reply:
     r"""EXPIRE key seconds replies 1 if the key existed and now has that deadline.
 
@@ -232,6 +247,7 @@ COMMANDS: dict[bytes, CommandSpec] = {
     b"GET": CommandSpec(typed(GetRequest.from_arguments, get_value), min_args=1, max_args=1),
     b"DEL": CommandSpec(typed(DelRequest.from_arguments, del_keys), min_args=1),
     b"INCR": CommandSpec(typed(IncrRequest.from_arguments, incr_value), min_args=1, max_args=1),
+    b"LPUSH": CommandSpec(typed(LpushRequest.from_arguments, lpush_values), min_args=2),
     b"EXPIRE": CommandSpec(typed(ExpireRequest.from_arguments, expire_key), min_args=2, max_args=2),
     b"TTL": CommandSpec(typed(TtlRequest.from_arguments, ttl_of), min_args=1, max_args=1),
 }
@@ -281,7 +297,7 @@ def execute(store: Store, command: list[bytes]) -> Reply:
     try:
         return spec.handler(store, args)
     except CommandError as error:
-        return error_reply(str(error))
+        return error_reply(str(error), code=error.code)
     except Exception:
         # A bug in one handler must not drop the client's connection. The detail
         # goes to the server log, not to the client.

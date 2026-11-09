@@ -1,5 +1,6 @@
 import pytest
 
+from mini_redis.exceptions import WrongTypeError
 from mini_redis.store import Store, Ttl
 
 MAX_STEPS = 1000  # plenty for the small stores in these tests
@@ -449,3 +450,86 @@ def test_the_schedule_is_rebuilt_exactly_when_it_outgrows_its_limit(store):
 
     store.set(b"a", b"v", expire_in=5000)
     assert len(store._deadlines) == 2  # past it: only the live pair of each key is kept
+
+
+def test_push_left_makes_a_list_with_the_last_value_first(store):
+    assert store.push_left(b"k", (b"a", b"b", b"c")) == 3
+
+    assert store.get_list(b"k") == (b"c", b"b", b"a")
+
+
+def test_push_left_onto_a_list_adds_in_front_and_counts_the_whole_list(store):
+    store.push_left(b"k", (b"a",))
+
+    assert store.push_left(b"k", (b"b", b"c")) == 3
+
+    assert store.get_list(b"k") == (b"c", b"b", b"a")
+
+
+def test_push_left_keeps_the_expiry_of_the_list(store, clock):
+    store.push_left(b"k", (b"a",))
+    store.expire(b"k", 100)
+    clock.advance(40)
+
+    store.push_left(b"k", (b"b",))
+
+    assert store.time_to_live(b"k") == 60
+
+
+def test_push_left_onto_an_expired_list_starts_a_fresh_one(store, clock):
+    store.push_left(b"k", (b"old",))
+    store.expire(b"k", 10)
+    clock.advance(11)
+
+    assert store.push_left(b"k", (b"new",)) == 1
+
+    assert store.get_list(b"k") == (b"new",)
+    assert store.time_to_live(b"k") is Ttl.PERSISTENT
+
+
+def test_get_list_of_a_missing_key_is_empty(store):
+    assert store.get_list(b"nope") == ()
+
+
+def test_a_string_is_not_a_list_and_a_list_is_not_a_string(store):
+    store.set(b"text", b"v")
+    store.push_left(b"items", (b"a",))
+
+    with pytest.raises(WrongTypeError):
+        store.push_left(b"text", (b"x",))
+    with pytest.raises(WrongTypeError):
+        store.get_list(b"text")
+    with pytest.raises(WrongTypeError):
+        store.get(b"items")
+    with pytest.raises(WrongTypeError):
+        store.update(b"items", b"1")
+
+    assert store.get(b"text") == b"v"  # the failed calls changed nothing
+    assert store.get_list(b"items") == (b"a",)
+
+
+def test_set_replaces_a_list_with_a_string(store):
+    store.push_left(b"k", (b"a",))
+
+    store.set(b"k", b"v")
+
+    assert store.get(b"k") == b"v"
+
+
+def test_a_list_can_be_given_a_deadline_checked_and_deleted(store):
+    store.push_left(b"k", (b"a",))
+
+    assert store.expire(b"k", 30) is True
+    assert store.time_to_live(b"k") == 30
+    assert store.delete(b"k") is True
+    assert store.get_list(b"k") == ()
+
+
+def test_the_sweep_removes_an_expired_list_like_any_key(store, clock):
+    store.push_left(b"k", (b"a",))
+    store.expire(b"k", 1)
+    clock.advance(2)
+
+    store.remove_expired(MAX_STEPS)
+
+    assert len(store) == 0

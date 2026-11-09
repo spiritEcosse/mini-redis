@@ -175,6 +175,26 @@ class DelRequest:
 
 
 @dataclass(frozen=True)
+class LpushRequest:
+    """LPUSH key value [value ...]
+
+    A tuple, so the request cannot be changed after it is built. The command
+    table guarantees at least one value.
+
+    >>> LpushRequest.from_arguments([b"k", b"a", b"b"])
+    LpushRequest(key=b'k', values=(b'a', b'b'))
+    """
+
+    key: bytes
+    values: tuple[bytes, ...]
+
+    @classmethod
+    def from_arguments(cls, args: list[bytes]) -> Self:
+        key, *values = args
+        return cls(key, tuple(values))
+
+
+@dataclass(frozen=True)
 class SetRequest:
     """SET key value [EX seconds]
 
