@@ -100,6 +100,27 @@ class Store:
             raise WrongTypeError
         return entry.value
 
+    def list_range(self, key: bytes, start: int, stop: int) -> tuple[bytes, ...]:
+        """The elements from position `start` to `stop`, both included.
+
+        Positions count from 0; a negative one counts from the end (-1 is the
+        last). Positions outside the list are cut to it, and a range that holds
+        nothing is empty. Like Redis, and unlike Python slices.
+
+        >>> store = Store()
+        >>> store.push_left(b"k", (b"c", b"b", b"a"))
+        3
+        >>> store.list_range(b"k", 0, -1), store.list_range(b"k", -2, 100), store.list_range(b"k", 2, 1)
+        ((b'a', b'b', b'c'), (b'b', b'c'), ())
+        """
+        items = self.get_list(key)
+        size = len(items)
+        first = max(start + size if start < 0 else start, 0)
+        last = stop + size if stop < 0 else stop
+        if first > last:  # also keeps a negative `last` from slicing from the end
+            return ()
+        return items[first : last + 1]  # a slice already stops at the end of the list
+
     def push_left(self, key: bytes, values: tuple[bytes, ...]) -> int:
         """Put the values in front of the list, one by one, so the last ends up first.
 

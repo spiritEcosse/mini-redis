@@ -3,6 +3,7 @@ import pytest
 from mini_redis.exceptions import WrongTypeError
 from mini_redis.store import Store, Ttl
 
+LARGEST = 2**63 - 1  # the biggest position a client can send
 MAX_STEPS = 1000  # plenty for the small stores in these tests
 
 
@@ -533,3 +534,43 @@ def test_the_sweep_removes_an_expired_list_like_any_key(store, clock):
     store.remove_expired(MAX_STEPS)
 
     assert len(store) == 0
+
+
+@pytest.fixture
+def letters(store):
+    store.push_left(b"k", (b"e", b"d", b"c", b"b", b"a"))  # the list is a b c d e
+    return store
+
+
+@pytest.mark.parametrize(
+    ("start", "stop", "expected"),
+    [
+        (0, -1, (b"a", b"b", b"c", b"d", b"e")),
+        (0, 0, (b"a",)),
+        (1, 2, (b"b", b"c")),
+        (4, 4, (b"e",)),
+        (-2, -1, (b"d", b"e")),
+        (-1, -1, (b"e",)),
+        (-100, 100, (b"a", b"b", b"c", b"d", b"e")),  # out-of-range positions are clamped
+        (0, LARGEST, (b"a", b"b", b"c", b"d", b"e")),
+        (-LARGEST - 1, -1, (b"a", b"b", b"c", b"d", b"e")),
+        (3, 1, ()),  # start after stop
+        (5, 10, ()),  # start past the end
+        (-100, -50, ()),  # stop before the start of the list
+        (0, -6, ()),
+        (-6, -6, ()),
+    ],
+)
+def test_list_range_follows_the_redis_rules_for_positions(letters, start, stop, expected):
+    assert letters.list_range(b"k", start, stop) == expected
+
+
+def test_list_range_of_a_missing_key_is_empty(store):
+    assert store.list_range(b"nope", 0, -1) == ()
+
+
+def test_list_range_of_a_string_is_a_wrongtype_error(store):
+    store.set(b"k", b"v")
+
+    with pytest.raises(WrongTypeError):
+        store.list_range(b"k", 0, -1)

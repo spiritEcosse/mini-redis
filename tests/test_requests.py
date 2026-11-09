@@ -14,6 +14,7 @@ from mini_redis.requests import (
     IncrRequest,
     Int64,
     LpushRequest,
+    LrangeRequest,
     PingRequest,
     SetRequest,
     TtlRequest,
@@ -239,3 +240,30 @@ def test_lpush_values_are_kept_as_a_tuple_so_the_request_cannot_change():
     with pytest.raises(dataclasses.FrozenInstanceError):
         request.values = (b"z",)  # type: ignore[misc]
     assert isinstance(request.values, tuple)
+
+
+def test_lrange_request_reads_the_two_positions_as_integers():
+    assert LrangeRequest.from_arguments([b"k", b"0", b"-1"]) == LrangeRequest(b"k", 0, -1)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [b"k", b"a", b"1"],
+        [b"k", b"1", b"b"],
+        [b"k", b"+1", b"2"],
+        [b"k", b"1", b"9223372036854775808"],
+        [b"k", b"-9223372036854775809", b"1"],
+    ],
+)
+def test_lrange_request_rejects_positions_that_are_not_integers_like_real_redis(arguments):
+    with pytest.raises(CommandError) as error:
+        LrangeRequest.from_arguments(arguments)
+
+    assert message_of(error) == NOT_AN_INTEGER
+
+
+def test_lrange_request_accepts_the_largest_and_smallest_integers():
+    request = LrangeRequest.from_arguments([b"k", b"-9223372036854775808", b"9223372036854775807"])
+
+    assert (request.start, request.stop) == (Int64.MIN, Int64.MAX)

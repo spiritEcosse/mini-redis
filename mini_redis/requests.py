@@ -195,6 +195,27 @@ class LpushRequest:
 
 
 @dataclass(frozen=True)
+class LrangeRequest:
+    """LRANGE key start stop
+
+    The positions are plain integers: negative ones count from the end, and ones
+    outside the list are fine, so there is nothing more to check.
+
+    >>> LrangeRequest.from_arguments([b"k", b"0", b"-1"])
+    LrangeRequest(key=b'k', start=0, stop=-1)
+    """
+
+    key: bytes
+    start: int
+    stop: int
+
+    @classmethod
+    def from_arguments(cls, args: list[bytes]) -> Self:
+        key, start_text, stop_text = args
+        return cls(key, Int64.parse(start_text), Int64.parse(stop_text))
+
+
+@dataclass(frozen=True)
 class SetRequest:
     """SET key value [EX seconds]
 

@@ -584,3 +584,36 @@ def test_lpush_keeps_the_ttl_of_the_list(store):
     execute(store, [b"LPUSH", b"l", b"b"])
 
     assert execute(store, [b"TTL", b"l"]) == b":100\r\n"
+
+
+def test_lrange_replies_with_an_array_of_the_elements(store):
+    execute(store, [b"LPUSH", b"k", b"c", b"b", b"a"])  # the list is a b c
+
+    assert execute(store, [b"LRANGE", b"k", b"0", b"-1"]) == b"*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n"
+    assert execute(store, [b"lrange", b"k", b"1", b"1"]) == b"*1\r\n$1\r\nb\r\n"
+
+
+def test_lrange_of_nothing_is_an_empty_array(store):
+    execute(store, [b"LPUSH", b"k", b"a"])
+
+    assert execute(store, [b"LRANGE", b"nope", b"0", b"-1"]) == b"*0\r\n"
+    assert execute(store, [b"LRANGE", b"k", b"5", b"10"]) == b"*0\r\n"
+
+
+def test_lrange_of_a_string_is_a_wrongtype_error(store):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"LRANGE", b"k", b"0", b"-1"]) == WRONGTYPE
+
+
+def test_lrange_checks_the_numbers_before_the_type_like_real_redis(store):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"LRANGE", b"k", b"a", b"1"]) == (
+        b"-ERR value is not an integer or out of range\r\n"
+    )
+
+
+@pytest.mark.parametrize("command", [[b"LRANGE"], [b"LRANGE", b"k", b"1"], [b"LRANGE", b"k", b"1", b"2", b"3"]])
+def test_lrange_takes_exactly_a_key_and_two_positions(store, command):
+    assert execute(store, command) == b"-ERR wrong number of arguments for 'lrange' command\r\n"

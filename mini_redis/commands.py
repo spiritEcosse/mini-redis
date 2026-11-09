@@ -14,6 +14,7 @@ from mini_redis.requests import (
     IncrRequest,
     Int64,
     LpushRequest,
+    LrangeRequest,
     PingRequest,
     SetRequest,
     TtlRequest,
@@ -207,6 +208,20 @@ def lpush_values(store: Store, request: LpushRequest) -> Reply:
     return integer(store.push_left(request.key, request.values))
 
 
+def lrange_values(store: Store, request: LrangeRequest) -> Reply:
+    r"""LRANGE key start stop replies with the elements in that range, as an array.
+
+    >>> store = Store()
+    >>> lrange_values(store, LrangeRequest(b"k", 0, -1))
+    b'*0\r\n'
+    >>> store.push_left(b"k", (b"b", b"a"))
+    2
+    >>> lrange_values(store, LrangeRequest(b"k", 0, -1))
+    b'*2\r\n$1\r\na\r\n$1\r\nb\r\n'
+    """
+    return array(bulk_string(item) for item in store.list_range(request.key, request.start, request.stop))
+
+
 def expire_key(store: Store, request: ExpireRequest) -> Reply:
     r"""EXPIRE key seconds replies 1 if the key existed and now has that deadline.
 
@@ -248,6 +263,7 @@ COMMANDS: dict[bytes, CommandSpec] = {
     b"DEL": CommandSpec(typed(DelRequest.from_arguments, del_keys), min_args=1),
     b"INCR": CommandSpec(typed(IncrRequest.from_arguments, incr_value), min_args=1, max_args=1),
     b"LPUSH": CommandSpec(typed(LpushRequest.from_arguments, lpush_values), min_args=2),
+    b"LRANGE": CommandSpec(typed(LrangeRequest.from_arguments, lrange_values), min_args=3, max_args=3),
     b"EXPIRE": CommandSpec(typed(ExpireRequest.from_arguments, expire_key), min_args=2, max_args=2),
     b"TTL": CommandSpec(typed(TtlRequest.from_arguments, ttl_of), min_args=1, max_args=1),
 }
