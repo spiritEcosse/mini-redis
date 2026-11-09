@@ -64,17 +64,24 @@ async def test_command_delivered_one_byte_at_a_time():
 @pytest.mark.parametrize(
     ("data", "message"),
     [
-        (b"hello\r\n", "expected '*', got b'h'"),  # inline commands are not supported
-        (b"*x\r\n", "invalid length"),
-        (b"*+1\r\n", "invalid length"),  # int() would accept this, the protocol does not
-        (b"*-1\r\n", "invalid length"),
-        (b"*99999999\r\n", "invalid length"),  # more arguments than the limit
-        (b"*1\r\n:4\r\n", "expected '$', got b':'"),  # element is not a bulk string
-        (b"*1\r\n$x\r\n", "invalid length"),
-        (b"*1\r\n$-1\r\n", "invalid length"),
-        (b"*1\r\n$999999999999\r\n", "invalid length"),  # bigger than the bulk limit
+        (b"hello\r\n", "expected '*', got 'h'"),  # inline commands are not supported (yet)
+        (b"*x\r\n", "invalid multibulk length"),
+        (b"*\r\n", "invalid multibulk length"),
+        (b"*+1\r\n", "invalid multibulk length"),  # int() would accept this, the protocol does not
+        (b"*-\r\n", "invalid multibulk length"),  # a minus sign alone is no number
+        (b"*--1\r\n", "invalid multibulk length"),
+        (b"*-" + b"1" * 11 + b"\r\n", "invalid multibulk length"),  # too many digits
+        (b"*1\r\n\xff\r\n", "expected '$', got '\ufffd'"),  # not even text: shown as the replacement mark
+        (b"*99999999\r\n", "invalid multibulk length"),  # more arguments than the limit
+        (b"*1\r\n:4\r\n", "expected '$', got ':'"),  # element is not a bulk string
+        (b"*1\r\n*1\r\n", "expected '$', got '*'"),
+        (b"*1\r\n$x\r\n", "invalid bulk length"),
+        (b"*1\r\n$\r\n", "invalid bulk length"),
+        (b"*1\r\n$-1\r\n", "invalid bulk length"),
+        (b"*1\r\n$999999999999\r\n", "invalid bulk length"),  # bigger than the bulk limit
         (b"*1\r\n$3\r\nabcde\r\n", "bulk string is not terminated by CRLF"),
-        (b"*" + b"1" * 70_000, "line too long"),  # header line never ends
+        (b"*" + b"1" * 70_000, "too big mbulk count string"),  # header line never ends
+        (b"*1\r\n$" + b"1" * 70_000, "too big bulk count string"),
     ],
 )
 async def test_malformed_input_raises_protocol_error(data, message):
@@ -88,9 +95,9 @@ def test_a_length_of_exactly_the_digit_limit_is_accepted_and_one_more_is_not():
     ten_digits = b"9" * parser.MAX_LENGTH_DIGITS
     eleven_digits = b"9" * (parser.MAX_LENGTH_DIGITS + 1)
 
-    assert parser._parse_length(ten_digits, maximum=10**11) == int(ten_digits)
-    with pytest.raises(ProtocolError, match="invalid length"):
-        parser._parse_length(eleven_digits, maximum=10**12)
+    assert parser._parse_length(ten_digits, 10**11, "bad") == int(ten_digits)
+    with pytest.raises(ProtocolError, match="bad"):
+        parser._parse_length(eleven_digits, 10**12, "bad")
 
 
 async def test_command_exactly_at_the_size_limit_is_accepted(monkeypatch):
@@ -114,3 +121,9 @@ async def test_oversized_value_is_rejected_before_its_payload_is_read(monkeypatc
     # would end first and read_command would return None instead of raising
     with pytest.raises(ProtocolError):
         await read_commands(b"*1\r\n$11\r\n")
+
+
+async def test_a_negative_array_length_is_an_empty_command_like_in_real_redis():
+    data = b"*-1\r\n*-2\r\n*-" + b"1" * 10 + b"\r\n*0\r\n*1\r\n$4\r\nPING\r\n"
+
+    assert await read_commands(data) == [[], [], [], [], [b"PING"]]

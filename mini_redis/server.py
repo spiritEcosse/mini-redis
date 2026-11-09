@@ -11,6 +11,7 @@ from typing import Final
 from mini_redis.commands import execute
 from mini_redis.exceptions import ProtocolError
 from mini_redis.parser import read_command
+from mini_redis.resp import error_reply
 from mini_redis.store import Store
 from mini_redis.sweeper import SWEEP_INTERVAL_SECONDS, sweep_expired
 
@@ -52,11 +53,18 @@ def client_handler(store: Store) -> ClientHandler:
     async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         async with closing(writer):
-            while (command := await read_command(reader)) is not None:
-                logger.info("command from %s: %s", peer, reprlib.repr(command))
-                if command:  # `*0` is an empty command, which Redis silently ignores
-                    writer.write(execute(store, command))
-                    await writer.drain()
+            try:
+                while (command := await read_command(reader)) is not None:
+                    logger.info("command from %s: %s", peer, reprlib.repr(command))
+                    if command:  # `*0` is an empty command, which Redis silently ignores
+                        writer.write(execute(store, command))
+                        await writer.drain()
+            except ProtocolError as error:
+                # Like Redis: say what was wrong, then hang up (after this the
+                # stream cannot be trusted to line up with commands again).
+                writer.write(error_reply(f"Protocol error: {error}"))
+                await writer.drain()
+                raise  # log_connection logs it
 
     return handle_client
 

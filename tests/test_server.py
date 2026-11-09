@@ -127,18 +127,6 @@ async def test_clients_are_served_independently(server_port):
     )
 
 
-async def test_malformed_input_closes_the_connection(server_port):
-    reader, writer = await asyncio.open_connection(HOST, server_port)
-    try:
-        writer.write(b"hello\r\n")
-        await writer.drain()
-        async with asyncio.timeout(TIMEOUT_SECONDS):
-            assert await reader.read() == b""  # EOF: the server hung up
-    finally:
-        writer.close()
-        await writer.wait_closed()
-
-
 class FakeWriter:
     """Just enough of a StreamWriter for log_connection, which only asks for the peer."""
 
@@ -171,3 +159,36 @@ async def test_serve_forever_runs_the_sweeper_so_unread_expired_keys_go(store, c
         server.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await server
+
+
+async def read_until_closed(port: int, request: bytes) -> bytes:
+    """Send the request and return everything the server says before it hangs up."""
+    reader, writer = await asyncio.open_connection(HOST, port)
+    try:
+        writer.write(request)
+        await writer.drain()
+        async with asyncio.timeout(TIMEOUT_SECONDS):  # a server that never hangs up fails here
+            return await reader.read()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def test_malformed_input_gets_a_protocol_error_reply_and_the_connection_is_closed(server_port):
+    reply = await read_until_closed(server_port, b"*x\r\n")
+
+    assert reply == b"-ERR Protocol error: invalid multibulk length\r\n"
+
+
+async def test_commands_before_the_malformed_input_are_still_answered(server_port):
+    reply = await read_until_closed(server_port, PING + b"*1\r\n:4\r\n")
+
+    assert reply == b"+PONG\r\n-ERR Protocol error: expected '$', got ':'\r\n"
+
+
+async def test_a_protocol_error_is_still_logged_as_a_warning(server_port, caplog):
+    caplog.set_level(logging.WARNING, logger="mini_redis")
+
+    await read_until_closed(server_port, b"*x\r\n")
+
+    assert any("protocol error" in record.getMessage() for record in caplog.records)
