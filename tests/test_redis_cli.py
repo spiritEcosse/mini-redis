@@ -61,3 +61,15 @@ async def test_several_commands_over_one_connection(server_port):
     output = await redis_cli(server_port, stdin=b"ping\nping hi\nfoo\n")
 
     assert output == "PONG\nhi\nERR unknown command 'foo'\n\n"
+
+
+async def test_set_then_get_over_one_connection(server_port):
+    output = await redis_cli(server_port, stdin=b"set k hello\nget k\nget missing\n")
+
+    assert output == "OK\nhello\n\n"  # a missing key prints an empty line, not an error
+
+
+async def test_set_with_the_wrong_number_of_arguments_prints_the_servers_error(server_port):
+    output = await redis_cli(server_port, "set", "k")
+
+    assert output == "ERR wrong number of arguments for 'set' command\n\n"

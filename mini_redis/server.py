@@ -11,6 +11,7 @@ from typing import Final
 from mini_redis.commands import execute
 from mini_redis.exceptions import ProtocolError
 from mini_redis.parser import read_command
+from mini_redis.store import Store
 
 HOST: Final = "127.0.0.1"
 PORT: Final = 6380
@@ -43,18 +44,23 @@ def log_connection(handler: ClientHandler) -> ClientHandler:
             logger.info("client disconnected: %s", peer)
     return wrapper
 
-@log_connection
-async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    peer = writer.get_extra_info("peername")
-    async with closing(writer):
-        while (command := await read_command(reader)) is not None:
-            logger.info("command from %s: %s", peer, reprlib.repr(command))
-            if command:  # `*0` is an empty command, which Redis silently ignores
-                writer.write(execute(command))
-                await writer.drain()
+def client_handler(store: Store) -> ClientHandler:
+    """Build the connection handler that runs every client's commands on this store."""
 
-async def serve_forever(host: str = HOST, port: int = PORT) -> None:
-    server = await asyncio.start_server(handle_client, host, port)
+    @log_connection
+    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = writer.get_extra_info("peername")
+        async with closing(writer):
+            while (command := await read_command(reader)) is not None:
+                logger.info("command from %s: %s", peer, reprlib.repr(command))
+                if command:  # `*0` is an empty command, which Redis silently ignores
+                    writer.write(execute(store, command))
+                    await writer.drain()
+
+    return handle_client
+
+async def serve_forever(store: Store, host: str = HOST, port: int = PORT) -> None:
+    server = await asyncio.start_server(client_handler(store), host, port)
     addresses = ", ".join(str(sock.getsockname()) for sock in server.sockets)
     logger.info("listening on %s", addresses)
     async with server:

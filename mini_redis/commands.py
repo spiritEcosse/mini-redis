@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from typing import Final
 
 from mini_redis.resp import Reply, array, bulk_string, error_reply, simple_string
+from mini_redis.store import Store
 
-Handler = Callable[[list[bytes]], Reply]
+# A handler gets the store and the arguments after the command name.
+Handler = Callable[[Store, list[bytes]], Reply]
 
 logger = logging.getLogger("mini_redis")
 
@@ -61,12 +63,12 @@ def _quoted_arguments(args: list[bytes]) -> str:
     return shown
 
 
-def ping(args: list[bytes]) -> Reply:
+def ping(store: Store, args: list[bytes]) -> Reply:
     r"""PING replies PONG, or echoes its one argument back.
 
-    >>> ping([])
+    >>> ping(Store(), [])
     b'+PONG\r\n'
-    >>> ping([b"hello"])
+    >>> ping(Store(), [b"hello"])
     b'$5\r\nhello\r\n'
     """
     if args:
@@ -74,21 +76,51 @@ def ping(args: list[bytes]) -> Reply:
     return simple_string("PONG")
 
 
-def command_stub(args: list[bytes]) -> Reply:
+def command_stub(store: Store, args: list[bytes]) -> Reply:
     r"""COMMAND (also `COMMAND DOCS`) answers with an empty list of commands.
 
     redis-cli asks for this on startup to build its hints and accepts an empty
     answer; it just shows no hints.
 
-    >>> command_stub([b"DOCS"])
+    >>> command_stub(Store(), [b"DOCS"])
     b'*0\r\n'
     """
     return array([])
 
 
+def set_value(store: Store, args: list[bytes]) -> Reply:
+    r"""SET key value stores the value and replies OK.
+
+    >>> store = Store()
+    >>> set_value(store, [b"k", b"v"])
+    b'+OK\r\n'
+    >>> store.get(b"k")
+    b'v'
+    """
+    key, value = args
+    store.set(key, value)
+    return simple_string("OK")
+
+
+def get_value(store: Store, args: list[bytes]) -> Reply:
+    r"""GET key replies with the value, or the null bulk string if there is none.
+
+    >>> store = Store()
+    >>> get_value(store, [b"k"])
+    b'$-1\r\n'
+    >>> store.set(b"k", b"v")
+    >>> get_value(store, [b"k"])
+    b'$1\r\nv\r\n'
+    """
+    (key,) = args
+    return bulk_string(store.get(key))
+
+
 COMMANDS: dict[bytes, CommandSpec] = {
     b"PING": CommandSpec(ping, max_args=1),
     b"COMMAND": CommandSpec(command_stub),
+    b"SET": CommandSpec(set_value, min_args=2, max_args=2),
+    b"GET": CommandSpec(get_value, min_args=1, max_args=1),
 }
 
 
@@ -107,18 +139,23 @@ def unknown_command(command: list[bytes]) -> Reply:
     return error_reply(message)
 
 
-def execute(command: list[bytes]) -> Reply:
-    r"""Run one command and return the bytes of its reply.
+def execute(store: Store, command: list[bytes]) -> Reply:
+    r"""Run one command against the store and return the bytes of its reply.
 
     The name is case-insensitive. The argument count is checked before the
     handler runs. The command must not be empty: read_command returns [] for
     `*0`, and the server skips those instead of replying.
 
-    >>> execute([b"ping"])
+    >>> store = Store()
+    >>> execute(store, [b"ping"])
     b'+PONG\r\n'
-    >>> execute([b"PING", b"a", b"b"])
+    >>> execute(store, [b"SET", b"k", b"v"])
+    b'+OK\r\n'
+    >>> execute(store, [b"get", b"k"])
+    b'$1\r\nv\r\n'
+    >>> execute(store, [b"PING", b"a", b"b"])
     b"-ERR wrong number of arguments for 'ping' command\r\n"
-    >>> execute([b"nope"])
+    >>> execute(store, [b"nope"])
     b"-ERR unknown command 'nope'\r\n"
     """
     name, *args = command
@@ -129,7 +166,7 @@ def execute(command: list[bytes]) -> Reply:
     if len(args) < spec.min_args or (spec.max_args is not None and len(args) > spec.max_args):
         return error_reply(f"wrong number of arguments for '{key.decode().lower()}' command")
     try:
-        return spec.handler(args)
+        return spec.handler(store, args)
     except Exception:
         # A bug in one handler must not drop the client's connection. The detail
         # goes to the server log, not to the client.

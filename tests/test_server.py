@@ -56,13 +56,29 @@ async def test_redis_cli_startup_commands_are_answered_and_the_connection_stays_
 async def test_a_failing_command_gets_an_error_and_the_connection_stays_usable(
     server_port, monkeypatch
 ):
-    def boom(args):
+    def boom(store, args):
         raise RuntimeError("bug in the handler")
 
     monkeypatch.setitem(commands.COMMANDS, b"BOOM", CommandSpec(boom))
     boom_request = b"*1\r\n$4\r\nBOOM\r\n"
 
     await exchange(server_port, boom_request + PING, b"-ERR internal error\r\n+PONG\r\n")
+
+
+async def test_set_then_get_over_the_wire(server_port):
+    set_k_v = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n"
+    get_k = b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n"
+    get_missing = b"*2\r\n$3\r\nGET\r\n$4\r\nnope\r\n"
+
+    await exchange(server_port, set_k_v + get_k + get_missing, b"+OK\r\n$1\r\nv\r\n$-1\r\n")
+
+
+async def test_a_value_set_by_one_client_is_seen_by_another(server_port):
+    set_k_v = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n"
+    get_k = b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n"
+
+    await exchange(server_port, set_k_v, b"+OK\r\n")
+    await exchange(server_port, get_k, b"$1\r\nv\r\n")
 
 
 async def test_empty_command_is_skipped_without_a_reply(server_port):

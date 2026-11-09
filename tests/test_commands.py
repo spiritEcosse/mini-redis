@@ -15,8 +15,8 @@ from mini_redis.commands import CommandSpec, execute
         ([b"PING", b"a", b"b"], b"-ERR wrong number of arguments for 'ping' command\r\n"),
     ],
 )
-def test_ping(command, expected):
-    assert execute(command) == expected
+def test_ping(store, command, expected):
+    assert execute(store, command) == expected
 
 
 @pytest.mark.parametrize(
@@ -30,18 +30,18 @@ def test_ping(command, expected):
         ),
     ],
 )
-def test_unknown_command(command, expected):
-    assert execute(command) == expected
+def test_unknown_command(store, command, expected):
+    assert execute(store, command) == expected
 
 
-def test_unknown_command_does_not_echo_an_unbounded_amount_of_client_data():
-    reply = execute([b"FOO", b"x" * 100_000])
+def test_unknown_command_does_not_echo_an_unbounded_amount_of_client_data(store):
+    reply = execute(store, [b"FOO", b"x" * 100_000])
 
     assert len(reply) < 500
 
 
-def test_unknown_command_with_binary_name_still_gives_a_single_line_error():
-    reply = execute([b"\xff\r\n+OK"])
+def test_unknown_command_with_binary_name_still_gives_a_single_line_error(store):
+    reply = execute(store, [b"\xff\r\n+OK"])
 
     assert reply.startswith(b"-ERR unknown command")
     assert reply.count(b"\r\n") == 1  # CRLF in client data can't forge extra replies
@@ -51,23 +51,23 @@ def test_unknown_command_with_binary_name_still_gives_a_single_line_error():
     "command",
     [[b"COMMAND"], [b"command", b"DOCS"], [b"COMMAND", b"COUNT"]],
 )
-def test_command_replies_with_an_empty_array(command):
+def test_command_replies_with_an_empty_array(store, command):
     # redis-cli sends `COMMAND DOCS` on startup to build its hints
-    assert execute(command) == b"*0\r\n"
+    assert execute(store, command) == b"*0\r\n"
 
 
-def test_arity_is_checked_before_the_handler_runs(monkeypatch):
+def test_arity_is_checked_before_the_handler_runs(store, monkeypatch):
     calls = []
 
-    def handler(args):
+    def handler(store, args):
         calls.append(args)
         return b"+OK\r\n"
 
     monkeypatch.setitem(commands.COMMANDS, b"TWO", CommandSpec(handler, min_args=2, max_args=2))
 
-    too_few = execute([b"Two", b"a"])
-    too_many = execute([b"two", b"a", b"b", b"c"])
-    exact = execute([b"two", b"a", b"b"])
+    too_few = execute(store, [b"Two", b"a"])
+    too_many = execute(store, [b"two", b"a", b"b", b"c"])
+    exact = execute(store, [b"two", b"a", b"b"])
 
     assert too_few == b"-ERR wrong number of arguments for 'two' command\r\n"
     assert too_many == too_few
@@ -75,23 +75,23 @@ def test_arity_is_checked_before_the_handler_runs(monkeypatch):
     assert calls == [[b"a", b"b"]]  # the handler ran only for the exact count
 
 
-def test_command_without_an_upper_bound_accepts_any_number_of_arguments(monkeypatch):
-    def count_arguments(args):
+def test_command_without_an_upper_bound_accepts_any_number_of_arguments(store, monkeypatch):
+    def count_arguments(store, args):
         return b":%d\r\n" % len(args)
 
     monkeypatch.setitem(commands.COMMANDS, b"ANY", CommandSpec(count_arguments, min_args=1))
 
-    assert execute([b"any"]) == b"-ERR wrong number of arguments for 'any' command\r\n"
-    assert execute([b"any", *([b"x"] * 50)]) == b":50\r\n"
+    assert execute(store, [b"any"]) == b"-ERR wrong number of arguments for 'any' command\r\n"
+    assert execute(store, [b"any", *([b"x"] * 50)]) == b":50\r\n"
 
 
-def test_a_failing_handler_gives_an_error_reply_and_logs_the_traceback(monkeypatch, caplog):
-    def boom(args):
+def test_a_failing_handler_gives_an_error_reply_and_logs_the_traceback(store, monkeypatch, caplog):
+    def boom(store, args):
         raise ZeroDivisionError("bug in the handler")
 
     monkeypatch.setitem(commands.COMMANDS, b"BOOM", CommandSpec(boom))
 
-    reply = execute([b"boom"])
+    reply = execute(store, [b"boom"])
 
     assert reply == b"-ERR internal error\r\n"
     assert "ZeroDivisionError" in caplog.text  # the detail stays in the server log
@@ -111,8 +111,8 @@ def test_a_failing_handler_gives_an_error_reply_and_logs_the_traceback(monkeypat
         ([b"a" * 125, b"c"], b"'" + b"a" * 125 + b"' "),
     ],
 )
-def test_unknown_command_echo_of_long_arguments_is_cut_like_real_redis(args, echoed):
-    reply = execute([b"FOO", *args])
+def test_unknown_command_echo_of_long_arguments_is_cut_like_real_redis(store, args, echoed):
+    reply = execute(store, [b"FOO", *args])
 
     assert reply == b"-ERR unknown command 'FOO', with args beginning with: " + echoed + b"\r\n"
 
@@ -127,7 +127,7 @@ def test_unknown_command_echo_of_long_arguments_is_cut_like_real_redis(args, ech
 )
 def test_command_spec_rejects_impossible_argument_counts(min_args, max_args):
     with pytest.raises(ValueError, match=f"min_args={min_args}, max_args={max_args}"):
-        CommandSpec(lambda args: b"", min_args=min_args, max_args=max_args)
+        CommandSpec(lambda store, args: b"", min_args=min_args, max_args=max_args)
 
 
 @pytest.mark.parametrize(
@@ -135,6 +135,65 @@ def test_command_spec_rejects_impossible_argument_counts(min_args, max_args):
     [(0, None), (0, 0), (2, 2), (1, 5)],
 )
 def test_command_spec_accepts_valid_argument_counts(min_args, max_args):
-    spec = CommandSpec(lambda args: b"", min_args=min_args, max_args=max_args)
+    spec = CommandSpec(lambda store, args: b"", min_args=min_args, max_args=max_args)
 
     assert (spec.min_args, spec.max_args) == (min_args, max_args)
+
+
+def test_set_stores_the_value_and_replies_ok(store):
+    reply = execute(store, [b"SET", b"k", b"v"])
+
+    assert reply == b"+OK\r\n"
+    assert store.get(b"k") == b"v"
+
+
+def test_get_returns_the_value_as_a_bulk_string(store):
+    execute(store, [b"SET", b"k", b"hello"])
+
+    assert execute(store, [b"GET", b"k"]) == b"$5\r\nhello\r\n"
+
+
+def test_get_of_a_missing_key_is_the_null_bulk_string(store):
+    assert execute(store, [b"GET", b"nope"]) == b"$-1\r\n"
+
+
+def test_get_of_an_empty_value_is_not_null(store):
+    execute(store, [b"SET", b"k", b""])
+
+    assert execute(store, [b"GET", b"k"]) == b"$0\r\n\r\n"
+
+
+def test_set_replaces_an_existing_value(store):
+    execute(store, [b"SET", b"k", b"old"])
+    execute(store, [b"set", b"k", b"new"])  # command names are case-insensitive
+
+    assert execute(store, [b"get", b"k"]) == b"$3\r\nnew\r\n"
+
+
+def test_keys_are_case_sensitive(store):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"GET", b"K"]) == b"$-1\r\n"
+
+
+def test_values_are_binary_safe(store):
+    execute(store, [b"SET", b"k", b"a\r\nb\x00c"])
+
+    assert execute(store, [b"GET", b"k"]) == b"$6\r\na\r\nb\x00c\r\n"
+
+
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [
+        ([b"SET"], "set"),
+        ([b"SET", b"k"], "set"),
+        ([b"SET", b"k", b"v", b"extra"], "set"),  # options such as EX come in step 7
+        ([b"GET"], "get"),
+        ([b"GET", b"a", b"b"], "get"),
+    ],
+)
+def test_set_and_get_check_their_argument_count(store, command, name):
+    reply = execute(store, command)
+
+    assert reply == f"-ERR wrong number of arguments for '{name}' command\r\n".encode()
+    assert store.get(b"k") is None  # a rejected SET stores nothing
