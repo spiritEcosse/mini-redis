@@ -81,6 +81,15 @@ async def test_a_value_set_by_one_client_is_seen_by_another(server_port):
     await exchange(server_port, get_k, b"$1\r\nv\r\n")
 
 
+async def test_a_key_set_with_ex_disappears_when_its_time_is_up(server_port, clock):
+    set_with_ex = b"*5\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n$2\r\nEX\r\n$2\r\n10\r\n"
+    get_k = b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n"
+
+    await exchange(server_port, set_with_ex + get_k, b"+OK\r\n$1\r\nv\r\n")
+    clock.advance(11)
+    await exchange(server_port, get_k, b"$-1\r\n")
+
+
 async def test_empty_command_is_skipped_without_a_reply(server_port):
     await exchange(server_port, b"*0\r\n" + PING, b"+PONG\r\n")
 

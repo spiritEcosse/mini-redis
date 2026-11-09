@@ -73,3 +73,17 @@ async def test_set_with_the_wrong_number_of_arguments_prints_the_servers_error(s
     output = await redis_cli(server_port, "set", "k")
 
     assert output == "ERR wrong number of arguments for 'set' command\n\n"
+
+
+async def test_set_with_ex_over_the_real_client(server_port, clock):
+    output = await redis_cli(server_port, stdin=b"set k v ex 10\nget k\n")
+    assert output == "OK\nv\n"
+
+    clock.advance(11)
+    assert await redis_cli(server_port, "get", "k") == "\n"
+
+
+async def test_set_with_a_bad_expiry_prints_the_servers_error(server_port):
+    output = await redis_cli(server_port, "set", "k", "v", "ex", "0")
+
+    assert output == "ERR invalid expire time in 'set' command\n\n"

@@ -7,10 +7,28 @@ from mini_redis.server import client_handler
 from mini_redis.store import Store
 
 
+class FakeClock:
+    """A clock that only moves when a test says so, so no test ever sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
 @pytest.fixture
-def store() -> Store:
-    """A fresh, empty store for one test."""
-    return Store()
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def store(clock: FakeClock) -> Store:
+    """A fresh, empty store for one test, running on the fake clock."""
+    return Store(clock)
 
 
 @pytest.fixture
