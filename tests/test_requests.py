@@ -8,6 +8,7 @@ from mini_redis import requests
 from mini_redis.exceptions import CommandError
 from mini_redis.requests import (
     CommandInfoRequest,
+    DelRequest,
     GetRequest,
     Int64,
     PingRequest,
@@ -48,6 +49,27 @@ def test_int64_limits_are_those_of_a_signed_64_bit_integer():
 )
 def test_ping_request(arguments, message):
     assert PingRequest.from_arguments(arguments) == PingRequest(message)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "keys"),
+    [
+        ([b"a"], (b"a",)),
+        ([b"a", b"b", b"c"], (b"a", b"b", b"c")),
+        ([b"a", b"a"], (b"a", b"a")),  # a repeated key is kept; the store counts it once
+    ],
+)
+def test_del_request_holds_the_keys_in_order(arguments, keys):
+    assert DelRequest.from_arguments(arguments) == DelRequest(keys)
+
+
+def test_del_request_keys_are_immutable():
+    arguments = [b"a", b"b"]
+    request = DelRequest.from_arguments(arguments)
+
+    arguments.append(b"c")  # changing the caller's list must not change the request
+
+    assert request.keys == (b"a", b"b")
 
 
 def test_get_request():

@@ -90,6 +90,14 @@ async def test_a_key_set_with_ex_disappears_when_its_time_is_up(server_port, clo
     await exchange(server_port, get_k, b"$-1\r\n")
 
 
+async def test_del_over_the_wire(server_port):
+    set_a = b"*3\r\n$3\r\nSET\r\n$1\r\na\r\n$1\r\n1\r\n"
+    del_a_b = b"*3\r\n$3\r\nDEL\r\n$1\r\na\r\n$1\r\nb\r\n"
+    get_a = b"*2\r\n$3\r\nGET\r\n$1\r\na\r\n"
+
+    await exchange(server_port, set_a + del_a_b + get_a, b"+OK\r\n:1\r\n$-1\r\n")
+
+
 async def test_empty_command_is_skipped_without_a_reply(server_port):
     await exchange(server_port, b"*0\r\n" + PING, b"+PONG\r\n")
 

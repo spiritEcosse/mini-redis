@@ -101,6 +101,24 @@ class GetRequest:
 
 
 @dataclass(frozen=True)
+class DelRequest:
+    """DEL key [key ...]
+
+    A tuple, so the request cannot be changed after it is built. The command
+    table guarantees at least one key.
+
+    >>> DelRequest.from_arguments([b"a", b"b"])
+    DelRequest(keys=(b'a', b'b'))
+    """
+
+    keys: tuple[bytes, ...]
+
+    @classmethod
+    def from_arguments(cls, args: list[bytes]) -> Self:
+        return cls(tuple(args))
+
+
+@dataclass(frozen=True)
 class SetRequest:
     """SET key value [EX seconds]
 

@@ -264,3 +264,38 @@ def test_a_handler_can_reject_a_call_with_a_client_error(store, monkeypatch, cap
 
     assert reply == b"-ERR too picky\r\n"
     assert caplog.records == []  # the client's mistake, not a bug: nothing is logged
+
+
+def test_del_removes_the_key_and_replies_with_the_count(store):
+    execute(store, [b"SET", b"k", b"v"])
+
+    assert execute(store, [b"DEL", b"k"]) == b":1\r\n"
+    assert execute(store, [b"GET", b"k"]) == b"$-1\r\n"
+
+
+def test_del_of_a_missing_key_replies_zero(store):
+    assert execute(store, [b"del", b"nope"]) == b":0\r\n"  # command names are case-insensitive
+
+
+def test_del_counts_only_the_keys_that_existed(store):
+    execute(store, [b"SET", b"a", b"1"])
+    execute(store, [b"SET", b"b", b"2"])
+
+    assert execute(store, [b"DEL", b"a", b"missing", b"b"]) == b":2\r\n"
+
+
+def test_del_with_the_same_key_twice_counts_it_once(store):
+    execute(store, [b"SET", b"a", b"1"])
+
+    assert execute(store, [b"DEL", b"a", b"a"]) == b":1\r\n"
+
+
+def test_del_of_an_expired_key_replies_zero(store, clock):
+    execute(store, [b"SET", b"k", b"v", b"EX", b"1"])
+    clock.advance(2)
+
+    assert execute(store, [b"DEL", b"k"]) == b":0\r\n"
+
+
+def test_del_needs_at_least_one_key(store):
+    assert execute(store, [b"DEL"]) == b"-ERR wrong number of arguments for 'del' command\r\n"

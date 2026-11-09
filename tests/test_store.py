@@ -111,3 +111,56 @@ def test_the_default_clock_is_a_real_one():
     store.set(b"k", b"v", expire_in=60)
 
     assert store.get(b"k") == b"v"
+
+
+def test_deleting_a_key_removes_it_and_says_so(store):
+    store.set(b"k", b"v")
+
+    assert store.delete(b"k") is True
+    assert store.get(b"k") is None
+
+
+def test_deleting_a_missing_key_says_so(store):
+    assert store.delete(b"nope") is False
+
+
+def test_deleting_twice_only_succeeds_the_first_time(store):
+    store.set(b"k", b"v")
+
+    assert [store.delete(b"k"), store.delete(b"k")] == [True, False]
+
+
+def test_deleting_leaves_other_keys_alone(store):
+    store.set(b"a", b"1")
+    store.set(b"b", b"2")
+
+    store.delete(b"a")
+
+    assert store.get(b"b") == b"2"
+
+
+def test_an_expired_key_counts_as_already_gone(store, clock):
+    store.set(b"k", b"v", expire_in=1)
+    clock.advance(2)
+
+    assert store.delete(b"k") is False
+
+
+def test_deleting_also_forgets_the_expiry(store, clock):
+    store.set(b"k", b"old", expire_in=10)
+    store.delete(b"k")
+
+    store.set(b"k", b"new")  # a fresh key must not inherit the old deadline
+
+    clock.advance(1000)
+    assert store.get(b"k") == b"new"
+
+
+def test_reading_a_deleted_key_after_its_old_deadline_is_just_a_miss(store, clock):
+    store.set(b"k", b"v", expire_in=10)
+    store.delete(b"k")
+
+    clock.advance(20)  # past the deadline the deleted key used to have
+
+    assert store.get(b"k") is None
+    assert store.delete(b"k") is False

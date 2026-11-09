@@ -52,6 +52,20 @@ class Store:
         else:
             self._expires_at[key] = self._clock() + expire_in
 
+    def delete(self, key: bytes) -> bool:
+        """Remove the key and its expiry. True if there was a live key to remove.
+
+        >>> store = Store()
+        >>> store.set(b"k", b"v")
+        >>> store.delete(b"k"), store.delete(b"k")
+        (True, False)
+        """
+        if self.get(key) is None:  # a missing key, or one that just expired
+            return False
+        del self._data[key]
+        self._expires_at.pop(key, None)  # the key may have no expiry
+        return True
+
     def _has_expired(self, key: bytes) -> bool:
         # Strictly past the deadline, like Redis: at the exact moment it is still there.
         deadline = self._expires_at.get(key)

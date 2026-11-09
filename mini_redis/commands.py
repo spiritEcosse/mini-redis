@@ -8,11 +8,19 @@ from typing import Final
 from mini_redis.exceptions import CommandError
 from mini_redis.requests import (
     CommandInfoRequest,
+    DelRequest,
     GetRequest,
     PingRequest,
     SetRequest,
 )
-from mini_redis.resp import Reply, array, bulk_string, error_reply, simple_string
+from mini_redis.resp import (
+    Reply,
+    array,
+    bulk_string,
+    error_reply,
+    integer,
+    simple_string,
+)
 from mini_redis.store import Store
 
 # A handler gets the store and the arguments after the command name.
@@ -138,11 +146,25 @@ def get_value(store: Store, request: GetRequest) -> Reply:
     return bulk_string(store.get(request.key))
 
 
+def del_keys(store: Store, request: DelRequest) -> Reply:
+    r"""DEL key [key ...] replies with how many of the keys existed.
+
+    A key named twice is only there to remove once, so it counts once.
+
+    >>> store = Store()
+    >>> store.set(b"a", b"1")
+    >>> del_keys(store, DelRequest((b"a", b"a", b"missing")))
+    b':1\r\n'
+    """
+    return integer(sum(store.delete(key) for key in request.keys))
+
+
 COMMANDS: dict[bytes, CommandSpec] = {
     b"PING": CommandSpec(typed(PingRequest.from_arguments, ping), max_args=1),
     b"COMMAND": CommandSpec(typed(CommandInfoRequest.from_arguments, command_stub)),
     b"SET": CommandSpec(typed(SetRequest.from_arguments, set_value), min_args=2),
     b"GET": CommandSpec(typed(GetRequest.from_arguments, get_value), min_args=1, max_args=1),
+    b"DEL": CommandSpec(typed(DelRequest.from_arguments, del_keys), min_args=1),
 }
 
 

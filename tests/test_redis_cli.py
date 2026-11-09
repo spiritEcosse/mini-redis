@@ -87,3 +87,10 @@ async def test_set_with_a_bad_expiry_prints_the_servers_error(server_port):
     output = await redis_cli(server_port, "set", "k", "v", "ex", "0")
 
     assert output == "ERR invalid expire time in 'set' command\n\n"
+
+
+async def test_del_over_one_connection(server_port):
+    output = await redis_cli(server_port, stdin=b"set a 1\nset b 2\ndel a a b nope\nget a\ndel\n")
+
+    # the last reply is an error, which redis-cli follows with a blank line
+    assert output == "OK\nOK\n2\n\nERR wrong number of arguments for 'del' command\n\n"
