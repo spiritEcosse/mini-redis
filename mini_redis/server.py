@@ -12,6 +12,7 @@ from mini_redis.commands import execute
 from mini_redis.exceptions import ProtocolError
 from mini_redis.parser import read_command
 from mini_redis.store import Store
+from mini_redis.sweeper import sweep_expired
 
 HOST: Final = "127.0.0.1"
 PORT: Final = 6380
@@ -63,5 +64,9 @@ async def serve_forever(store: Store, host: str = HOST, port: int = PORT) -> Non
     server = await asyncio.start_server(client_handler(store), host, port)
     addresses = ", ".join(str(sock.getsockname()) for sock in server.sockets)
     logger.info("listening on %s", addresses)
-    async with server:
+    # A TaskGroup, so a bug in the sweeper stops the server loudly instead of
+    # leaving it running with expired keys piling up, and so that stopping the
+    # server stops the sweeper too.
+    async with server, asyncio.TaskGroup() as background:
+        background.create_task(sweep_expired(store))
         await server.serve_forever()
