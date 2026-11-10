@@ -5,6 +5,13 @@ from mini_redis.exceptions import ProtocolError
 from mini_redis.parser import CommandParser
 
 
+@pytest.fixture(params=["quick way", "careful way only"], autouse=True)
+def parsing_way(request, monkeypatch):
+    """Every test here runs twice: as the server runs, and with the quick way for arrays switched off."""
+    if request.param == "careful way only":
+        monkeypatch.setattr(parser, "_FAST_ARRAY", lambda _buffer, _position: None)
+
+
 def read_commands(data: bytes, chunk_size: int | None = None) -> list[list[bytes]]:
     """Feed the data to a fresh parser, all at once or in pieces, and collect the commands."""
     command_parser = CommandParser()

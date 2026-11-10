@@ -5,6 +5,7 @@ them next to RESP, and redis-benchmark sends some. The splitting rules are
 Redis's own (its `sdssplitargs`), checked against a real server.
 """
 
+import re
 from typing import Final
 
 from mini_redis.exceptions import ProtocolError
@@ -17,6 +18,7 @@ _BACKSLASH: Final = ord("\\")
 # What a backslash plus this letter means inside double quotes.
 _ESCAPES: Final = {ord("n"): 10, ord("r"): 13, ord("t"): 9, ord("b"): 8, ord("a"): 7}
 _UNBALANCED: Final = "unbalanced quotes in request"
+_WORD: Final = re.compile(rb"[^ \t\r]+")  # what is between separators, when nothing is quoted
 
 
 def split_inline(line: bytes) -> list[bytes]:
@@ -42,6 +44,17 @@ def split_inline(line: bytes) -> list[bytes]:
     Traceback (most recent call last):
         ...
     mini_redis.exceptions.ProtocolError: unbalanced quotes in request
+    """
+    if b'"' not in line and b"'" not in line:  # nothing to group or unescape: one C call does it
+        return _WORD.findall(line)
+    return _split_with_quotes(line)
+
+
+def _split_with_quotes(line: bytes) -> list[bytes]:
+    r"""The careful way: reads the line byte by byte, so it understands quotes and escapes.
+
+    >>> _split_with_quotes(b"SET a b")
+    [b'SET', b'a', b'b']
     """
     arguments: list[bytes] = []
     position = 0

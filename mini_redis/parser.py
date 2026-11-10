@@ -5,6 +5,7 @@ That keeps it testable without a socket or an event loop, and it lets the
 server read a whole chunk with one await and answer every command in it.
 """
 
+import re
 from collections.abc import Iterator
 from typing import Final, NamedTuple
 
@@ -89,6 +90,11 @@ def _length_from(digits: bytes, header: _Header, maximum: int, null: bool = Fals
 
 _STAR: Final = ord("*")
 
+# The quick way to read a whole, well-formed array of bulk strings: a regex finds and checks
+# each header in one C call. Not Final: a test swaps them out to compare with the careful way.
+_FAST_ARRAY = re.compile(rb"\*([0-9]{1,7})\r\n").match
+_FAST_BULK = re.compile(rb"\$([0-9]{1,9})\r\n").match
+
 
 class CommandParser:
     r"""Turns the bytes of one connection into commands, a chunk at a time.
@@ -142,6 +148,9 @@ class CommandParser:
                 return None
             if self._buffer[self._position] != _STAR:
                 return self._inline_command()
+            quick = self._whole_array_command()
+            if quick is not None:
+                return quick
             count = self._array_length()
             if count is None:
                 return None
@@ -157,6 +166,39 @@ class CommandParser:
             self._remaining -= 1
         command, self._arguments = self._arguments, []
         return command
+
+    def _whole_array_command(self) -> list[bytes] | None:
+        """Read the command at the current position if all of it is here and well formed.
+
+        This is the quick way for the usual case. Anything else (a command that is
+        cut off, an error, an empty array, a limit) returns None and nothing is
+        consumed, so the careful way reads the same bytes and does the right thing.
+        """
+        buffer = self._buffer
+        header = _FAST_ARRAY(buffer, self._position)
+        if header is None:
+            return None
+        count = int(header[1])
+        if count > MAX_ARGUMENTS:  # the careful way refuses it with the right message
+            return None
+        position, budget = header.end(), MAX_COMMAND_BYTES
+        arguments: list[bytes] = []
+        for _ in range(count):
+            bulk = _FAST_BULK(buffer, position)
+            if bulk is None:
+                return None
+            length = int(bulk[1])
+            if length > budget:
+                return None
+            start = bulk.end()
+            stop = start + length
+            if buffer[stop : stop + 2] != CRLF:  # cut off, or not terminated: the careful way tells which
+                return None
+            arguments.append(bytes(buffer[start:stop]))
+            budget -= length
+            position = stop + 2
+        self._position = position
+        return arguments
 
     def _line_end(self, separator: bytes, too_long: str) -> int | None:
         """Where the line at the current position ends, or None if it is not complete yet."""

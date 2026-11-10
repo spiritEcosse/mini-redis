@@ -3,10 +3,12 @@
 Every expectation here was checked against a real redis-server.
 """
 
+import random
+
 import pytest
 
 from mini_redis.exceptions import ProtocolError
-from mini_redis.inline import split_inline
+from mini_redis.inline import _split_with_quotes, split_inline
 
 
 @pytest.mark.parametrize(
@@ -74,3 +76,12 @@ def test_unbalanced_quotes_are_a_protocol_error(line):
 
 def test_a_closing_quote_may_be_followed_by_whitespace():
     assert split_inline(b'SET a "x" ') == [b"SET", b"a", b"x"]
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_a_line_without_quotes_is_split_the_same_by_the_quick_way_and_the_careful_way(seed):
+    rng = random.Random(seed)
+    alphabet = b"abcXYZ019 \t\r\\\x0b\x0c\x00\xff-_*$"  # separators, backslashes and odd bytes, no quotes
+    line = bytes(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
+
+    assert split_inline(line) == _split_with_quotes(line)
