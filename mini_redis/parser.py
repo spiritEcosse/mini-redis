@@ -1,6 +1,11 @@
-"""RESP2 parser: reads the commands that clients send."""
+"""RESP2 parser: turns the bytes clients send into commands.
 
-import asyncio
+The parser does no I/O: bytes go in with `feed`, complete commands come out.
+That keeps it testable without a socket or an event loop, and it lets the
+server read a whole chunk with one await and answer every command in it.
+"""
+
+from collections.abc import Iterator
 from typing import Final, NamedTuple
 
 from mini_redis.exceptions import ProtocolError
@@ -11,6 +16,7 @@ MAX_ARGUMENTS: Final = 1024 * 1024
 # Deliberately not Final: tests lower it with monkeypatch to exercise the cap.
 MAX_COMMAND_BYTES = 64 * 1024 * 1024  # total payload bytes in one command
 MAX_LENGTH_DIGITS: Final = 10  # enough for both limits, and keeps int() cheap
+MAX_LINE_BYTES: Final = 64 * 1024  # a header or an inline line longer than this is refused
 
 
 class _Header(NamedTuple):
@@ -26,23 +32,6 @@ class _Header(NamedTuple):
 
 ARRAY_HEADER: Final = _Header(b"*", "invalid multibulk length", "too big mbulk count string")
 BULK_HEADER: Final = _Header(b"$", "invalid bulk length", "too big bulk count string")
-
-
-async def _read_line(reader: asyncio.StreamReader, too_long: str) -> bytes:
-    r"""Read up to the next CRLF and return the line without it.
-
-    >>> async def demo():
-    ...     reader = asyncio.StreamReader()
-    ...     reader.feed_data(b"*3\r\n$3\r\n")
-    ...     return await _read_line(reader, "line too long")
-    >>> asyncio.run(demo())
-    b'*3'
-    """
-    try:
-        line = await reader.readuntil(CRLF)
-    except asyncio.LimitOverrunError:
-        raise ProtocolError(too_long) from None
-    return line[: -len(CRLF)]
 
 
 def _parse_length(digits: bytes, maximum: int, error: str) -> int:
@@ -71,30 +60,6 @@ def _parse_length(digits: bytes, maximum: int, error: str) -> int:
     return int(digits)
 
 
-async def _read_length(reader: asyncio.StreamReader, header: _Header, maximum: int) -> int:
-    r"""Read a header line such as '*3' or '$5' and return its number.
-
-    >>> async def demo(data):
-    ...     reader = asyncio.StreamReader()
-    ...     reader.feed_data(data)
-    ...     return await _read_length(reader, ARRAY_HEADER, 10)
-    >>> asyncio.run(demo(b"*3\r\n"))
-    3
-
-    The first byte must be the expected prefix:
-
-    >>> asyncio.run(demo(b"$3\r\n"))
-    Traceback (most recent call last):
-        ...
-    mini_redis.exceptions.ProtocolError: expected '*', got '$'
-
-    """
-    line = await _read_line(reader, header.too_long)
-    if line[:1] != header.prefix:  # one read for the whole header, then a look at its first byte
-        raise ProtocolError(_expected(header, line[:1]))
-    return _length_from(line[1:], header, maximum, null=False)
-
-
 def _expected(header: _Header, got: bytes) -> str:
     """The message for a header that starts with the wrong byte.
 
@@ -104,10 +69,10 @@ def _expected(header: _Header, got: bytes) -> str:
     return f"expected {header.prefix.decode()!r}, got {got.decode(errors='replace')!r}"
 
 
-def _length_from(digits: bytes, header: _Header, maximum: int, null: bool) -> int:
+def _length_from(digits: bytes, header: _Header, maximum: int, null: bool = False) -> int:
     """The number in a header whose prefix byte is already read.
 
-    >>> _length_from(b"12", ARRAY_HEADER, 100, null=False)
+    >>> _length_from(b"12", ARRAY_HEADER, 100)
     12
 
     With `null`, a negative length (a null array, like -1) is read as 0, an empty one:
@@ -122,101 +87,120 @@ def _length_from(digits: bytes, header: _Header, maximum: int, null: bool) -> in
     return _parse_length(digits, maximum, header.invalid)
 
 
-async def _read_bulk_string(reader: asyncio.StreamReader, max_length: int) -> bytes:
-    r"""Read one '$<length>' header and its payload, and return the payload.
-
-    >>> async def demo(data):
-    ...     reader = asyncio.StreamReader()
-    ...     reader.feed_data(data)
-    ...     return await _read_bulk_string(reader, 100)
-    >>> asyncio.run(demo(b"$5\r\nhello\r\n"))
-    b'hello'
-
-    The payload is read by its declared length, so CRLF inside it is data:
-
-    >>> asyncio.run(demo(b"$4\r\na\r\nb\r\n"))
-    b'a\r\nb'
-
-    A payload not followed by CRLF means client and server disagree about
-    where the value ends (here 3 bytes were declared and 5 sent):
-
-    >>> asyncio.run(demo(b"$3\r\nabcde\r\n"))
-    Traceback (most recent call last):
-        ...
-    mini_redis.exceptions.ProtocolError: bulk string is not terminated by CRLF
-    """
-    length = await _read_length(reader, BULK_HEADER, max_length)
-    payload = await reader.readexactly(length + len(CRLF))
-    if not payload.endswith(CRLF):
-        raise ProtocolError("bulk string is not terminated by CRLF")
-    return payload[: -len(CRLF)]
+_STAR: Final = ord("*")
 
 
-async def _read_inline(reader: asyncio.StreamReader, first: bytes) -> list[bytes]:
-    r"""Read the rest of an inline line (its first byte is already read) and split it.
+class CommandParser:
+    r"""Turns the bytes of one connection into commands, a chunk at a time.
 
-    >>> async def demo(data):
-    ...     reader = asyncio.StreamReader()
-    ...     reader.feed_data(data)
-    ...     first = await reader.readexactly(1)
-    ...     return await _read_inline(reader, first)
-    >>> asyncio.run(demo(b"PING hello\r\n"))
-    [b'PING', b'hello']
-    >>> asyncio.run(demo(b"\n"))
+    A command is an array of bulk strings (`*1\r\n$4\r\nPING\r\n`) or an inline
+    line (`PING\r\n`). Bytes can arrive split anywhere; what is not a whole
+    command yet is kept for the next `feed`.
+
+    >>> parser = CommandParser()
+    >>> list(parser.feed(b"*1\r\n$4\r\nPI"))
     []
+    >>> list(parser.feed(b"NG\r\nPING hello\r\n"))
+    [[b'PING'], [b'PING', b'hello']]
+
+    A command may be empty (`*0`, or a blank inline line); the server ignores those.
+
+    A malformed command raises ProtocolError, but only after the complete
+    commands before it were returned. After that the parser must not be used
+    again: the stream cannot be trusted to line up with commands any more.
     """
-    if first == b"\n":  # a blank line
-        return []
-    try:
-        rest = await reader.readuntil(b"\n")
-    except asyncio.LimitOverrunError:
-        raise ProtocolError("too big inline request") from None
-    return split_inline(first + rest[:-1])
 
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+        self._position = 0  # how much of the buffer is already turned into commands
+        # The array command being read: what it holds so far, and what is still to come.
+        self._arguments: list[bytes] = []
+        self._remaining = 0
+        self._budget = 0
 
-async def read_command(reader: asyncio.StreamReader) -> list[bytes] | None:
-    r"""Read one command and return its arguments.
+    def feed(self, data: bytes) -> Iterator[list[bytes]]:
+        """Add the bytes, and return the complete commands they finished, one by one.
 
-    A command is an array of bulk strings, or an inline line such as `PING`
-    (what a person types into nc). A line that does not start with `*` is inline.
+        The bytes are added at once; the commands are found as the result is
+        iterated, so iterate it to the end.
+        """
+        self._buffer += data
+        return self._commands()
 
-    Returns None once the client has disconnected. A command cut off by the
-    disconnect is dropped, since nothing could be answered anyway.
+    def _commands(self) -> Iterator[list[bytes]]:
+        try:
+            while (command := self._next_command()) is not None:
+                yield command
+        finally:
+            del self._buffer[: self._position]  # forget what was turned into commands
+            self._position = 0
 
-    This is what `redis-cli SET k v` sends. The second call finds the stream
-    closed:
+    def _next_command(self) -> list[bytes] | None:
+        """The next complete command, or None when more bytes are needed."""
+        if self._remaining == 0:
+            if self._position >= len(self._buffer):
+                return None
+            if self._buffer[self._position] != _STAR:
+                return self._inline_command()
+            count = self._array_length()
+            if count is None:
+                return None
+            if count == 0:
+                return []
+            self._arguments, self._remaining, self._budget = [], count, MAX_COMMAND_BYTES
+        while self._remaining:
+            argument = self._bulk_string()
+            if argument is None:
+                return None
+            self._arguments.append(argument)
+            self._budget -= len(argument)
+            self._remaining -= 1
+        command, self._arguments = self._arguments, []
+        return command
 
-    >>> async def demo(data):
-    ...     reader = asyncio.StreamReader()
-    ...     reader.feed_data(data)
-    ...     reader.feed_eof()
-    ...     return [await read_command(reader), await read_command(reader)]
-    >>> asyncio.run(demo(b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n"))
-    [[b'SET', b'k', b'v'], None]
+    def _line_end(self, separator: bytes, too_long: str) -> int | None:
+        """Where the line at the current position ends, or None if it is not complete yet."""
+        end = self._buffer.find(separator, self._position)
+        longest = len(self._buffer) - self._position if end == -1 else end - self._position
+        if longest > MAX_LINE_BYTES:
+            raise ProtocolError(too_long)
+        return None if end == -1 else end
 
-    A command cut off midway is dropped as well:
+    def _inline_command(self) -> list[bytes] | None:
+        end = self._line_end(b"\n", "too big inline request")
+        if end is None:
+            return None
+        line = bytes(self._buffer[self._position : end])
+        self._position = end + 1
+        return split_inline(line)
 
-    >>> asyncio.run(demo(b"*2\r\n$3\r\nGET\r\n$5\r\nab"))
-    [None, None]
+    def _array_length(self) -> int | None:
+        """Read an array header (`*3`), or return None if its line is not complete yet."""
+        end = self._line_end(CRLF, ARRAY_HEADER.too_long)
+        if end is None:
+            return None
+        digits = bytes(self._buffer[self._position + 1 : end])  # after the `*`
+        count = _length_from(digits, ARRAY_HEADER, MAX_ARGUMENTS, null=True)
+        self._position = end + len(CRLF)
+        return count
 
-    An inline command works the same way:
+    def _bulk_string(self) -> bytes | None:
+        """Read one `$<length>` header and its payload, or None if they are not all here yet.
 
-    >>> asyncio.run(demo(b"PING\r\n"))
-    [[b'PING'], None]
-    """
-    try:
-        first = await reader.readexactly(1)
-        if first != ARRAY_HEADER.prefix:
-            return await _read_inline(reader, first)
-        count = _length_from(
-            await _read_line(reader, ARRAY_HEADER.too_long), ARRAY_HEADER, MAX_ARGUMENTS, null=True
-        )
-        arguments = []
-        remaining = MAX_COMMAND_BYTES
-        for _ in range(count):
-            argument = await _read_bulk_string(reader, remaining)
-            remaining -= len(argument)
-            arguments.append(argument)
-        return arguments
-    except asyncio.IncompleteReadError:
-        return None
+        Nothing is consumed until the whole value is there, so a big value that
+        arrives in many pieces costs one look at its header per piece.
+        """
+        end = self._line_end(CRLF, BULK_HEADER.too_long)
+        if end is None:
+            return None
+        buffer, start = self._buffer, self._position
+        if buffer[start : start + 1] != BULK_HEADER.prefix:
+            raise ProtocolError(_expected(BULK_HEADER, bytes(buffer[start : start + 1])))
+        length = _length_from(bytes(buffer[start + 1 : end]), BULK_HEADER, self._budget)
+        first, last = end + len(CRLF), end + len(CRLF) + length
+        if len(buffer) < last + len(CRLF):
+            return None
+        if buffer[last : last + len(CRLF)] != CRLF:
+            raise ProtocolError("bulk string is not terminated by CRLF")
+        self._position = last + len(CRLF)
+        return bytes(buffer[first:last])

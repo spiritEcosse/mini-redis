@@ -2,6 +2,8 @@ import asyncio
 import contextlib
 import logging
 
+import pytest
+
 from mini_redis import commands, server
 from mini_redis.commands import CommandSpec
 from mini_redis.server import log_connection, serve_forever
@@ -234,3 +236,33 @@ async def test_commands_are_logged_at_debug_level(server_port, caplog):
     await exchange(server_port, b"*2\r\n$4\r\nPING\r\n$2\r\nhi\r\n", b"$2\r\nhi\r\n")
 
     assert any("command from" in record.getMessage() and "b'hi'" in record.getMessage() for record in caplog.records)
+
+
+@pytest.fixture
+def drain_calls(monkeypatch):
+    """Count the drain() calls, which wait for the client to keep up."""
+    calls = []
+    original = asyncio.StreamWriter.drain
+
+    async def counting_drain(self):
+        calls.append(1)
+        await original(self)
+
+    monkeypatch.setattr(asyncio.StreamWriter, "drain", counting_drain)
+    return calls
+
+
+async def test_many_pipelined_commands_are_answered_in_order_with_few_drains(server_port, drain_calls):
+    count = 50
+
+    await exchange(server_port, PING * count, b"+PONG\r\n" * count)
+
+    assert len(drain_calls) < count  # one per batch of replies, not one per reply
+
+
+async def test_replies_are_flushed_in_bounded_batches(server_port, drain_calls, monkeypatch):
+    monkeypatch.setattr(server, "FLUSH_BYTES", 10)  # a ping reply is 7 bytes: flush every 2
+
+    await exchange(server_port, PING * 5, b"+PONG\r\n" * 5)
+
+    assert len(drain_calls) >= 2  # not all five replies waited for the end of the batch
