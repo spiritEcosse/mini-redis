@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import logging
 
-from mini_redis import commands
+from mini_redis import commands, server
 from mini_redis.commands import CommandSpec
 from mini_redis.server import log_connection, serve_forever
 
@@ -208,3 +208,29 @@ async def test_unbalanced_quotes_get_a_protocol_error_and_the_connection_is_clos
     reply = await read_until_closed(server_port, b'SET k "oops\r\n')
 
     assert reply == b"-ERR Protocol error: unbalanced quotes in request\r\n"
+
+
+async def test_commands_are_not_logged_at_info_level(server_port, caplog):
+    caplog.set_level(logging.INFO, logger="mini_redis")
+
+    await exchange(server_port, PING, b"+PONG\r\n")
+
+    assert not any("command from" in record.getMessage() for record in caplog.records)
+
+
+async def test_the_text_of_a_command_is_not_even_built_unless_debug_is_on(server_port, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="mini_redis")
+    calls = []
+    monkeypatch.setattr(server.reprlib, "repr", lambda value: calls.append(value) or "")
+
+    await exchange(server_port, PING, b"+PONG\r\n")
+
+    assert calls == []  # formatting it for a log line nobody reads is real work on every command
+
+
+async def test_commands_are_logged_at_debug_level(server_port, caplog):
+    caplog.set_level(logging.DEBUG, logger="mini_redis")
+
+    await exchange(server_port, b"*2\r\n$4\r\nPING\r\n$2\r\nhi\r\n", b"$2\r\nhi\r\n")
+
+    assert any("command from" in record.getMessage() and "b'hi'" in record.getMessage() for record in caplog.records)

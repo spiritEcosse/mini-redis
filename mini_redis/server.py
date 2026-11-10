@@ -55,7 +55,8 @@ def client_handler(store: Store) -> ClientHandler:
         async with closing(writer):
             try:
                 while (command := await read_command(reader)) is not None:
-                    logger.info("command from %s: %s", peer, reprlib.repr(command))
+                    if logger.isEnabledFor(logging.DEBUG):  # building the text costs, even if dropped
+                        logger.debug("command from %s: %s", peer, reprlib.repr(command))
                     if command:  # `*0` is an empty command, which Redis silently ignores
                         writer.write(execute(store, command))
                         await writer.drain()

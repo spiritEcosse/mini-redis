@@ -71,9 +71,7 @@ def _parse_length(digits: bytes, maximum: int, error: str) -> int:
     return int(digits)
 
 
-async def _read_length(
-    reader: asyncio.StreamReader, header: _Header, maximum: int, null: bool = False
-) -> int:
+async def _read_length(reader: asyncio.StreamReader, header: _Header, maximum: int) -> int:
     r"""Read a header line such as '*3' or '$5' and return its number.
 
     >>> async def demo(data):
@@ -90,19 +88,11 @@ async def _read_length(
         ...
     mini_redis.exceptions.ProtocolError: expected '*', got '$'
 
-    With `null`, a negative length (a null array, like -1) is read as 0, an empty one:
-
-    >>> async def demo_null(data):
-    ...     reader = asyncio.StreamReader()
-    ...     reader.feed_data(data)
-    ...     return await _read_length(reader, ARRAY_HEADER, 10, null=True)
-    >>> asyncio.run(demo_null(b"*-1\r\n"))
-    0
     """
-    prefix = await reader.readexactly(1)
-    if prefix != header.prefix:
-        raise ProtocolError(_expected(header, prefix))
-    return _length_from(await _read_line(reader, header.too_long), header, maximum, null)
+    line = await _read_line(reader, header.too_long)
+    if line[:1] != header.prefix:  # one read for the whole header, then a look at its first byte
+        raise ProtocolError(_expected(header, line[:1]))
+    return _length_from(line[1:], header, maximum, null=False)
 
 
 def _expected(header: _Header, got: bytes) -> str:
@@ -119,6 +109,11 @@ def _length_from(digits: bytes, header: _Header, maximum: int, null: bool) -> in
 
     >>> _length_from(b"12", ARRAY_HEADER, 100, null=False)
     12
+
+    With `null`, a negative length (a null array, like -1) is read as 0, an empty one:
+
+    >>> _length_from(b"-1", ARRAY_HEADER, 100, null=True)
+    0
     """
     if null and digits[:1] == b"-":
         magnitude = digits[1:]
