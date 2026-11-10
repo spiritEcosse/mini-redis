@@ -64,7 +64,8 @@ async def test_command_delivered_one_byte_at_a_time():
 @pytest.mark.parametrize(
     ("data", "message"),
     [
-        (b"hello\r\n", "expected '*', got 'h'"),  # inline commands are not supported (yet)
+        (b'hello "oops\r\n', "unbalanced quotes in request"),
+        (b"A" * 70_000, "too big inline request"),  # no end of line within the limit
         (b"*x\r\n", "invalid multibulk length"),
         (b"*\r\n", "invalid multibulk length"),
         (b"*+1\r\n", "invalid multibulk length"),  # int() would accept this, the protocol does not
@@ -127,3 +128,29 @@ async def test_a_negative_array_length_is_an_empty_command_like_in_real_redis():
     data = b"*-1\r\n*-2\r\n*-" + b"1" * 10 + b"\r\n*0\r\n*1\r\n$4\r\nPING\r\n"
 
     assert await read_commands(data) == [[], [], [], [], [b"PING"]]
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (b"PING\r\n", [[b"PING"]]),
+        (b"PING\n", [[b"PING"]]),  # a bare LF ends an inline line too
+        (b"PING hello\r\n", [[b"PING", b"hello"]]),
+        (b"SET a b\r\nGET a\r\n", [[b"SET", b"a", b"b"], [b"GET", b"a"]]),
+        (b'SET q "hello world"\r\n', [[b"SET", b"q", b"hello world"]]),
+        (b"\r\n\r\nPING\r\n", [[], [], [b"PING"]]),  # blank lines are empty commands
+        (b"   \r\nPING\r\n", [[], [b"PING"]]),
+        (b"PING\r\r\n", [[b"PING"]]),
+        (b"PING\n\n", [[b"PING"], []]),  # a bare LF is a blank line too, even as the last thing sent
+        # inline and RESP commands can be mixed on one connection
+        (b"PING\r\n*1\r\n$4\r\nPING\r\nPING\r\n", [[b"PING"], [b"PING"], [b"PING"]]),
+        (b"*1\r\n$4\r\nPING\r\nPING\r\n", [[b"PING"], [b"PING"]]),
+        (b"PING " + b"x" * 60_000 + b"\r\n", [[b"PING", b"x" * 60_000]]),  # long, but within the limit
+    ],
+)
+async def test_reads_inline_commands_like_real_redis(data, expected):
+    assert await read_commands(data) == expected
+
+
+async def test_a_disconnect_in_the_middle_of_an_inline_line_drops_it():
+    assert await read_commands(b"PING\r\nSET a") == [[b"PING"]]

@@ -192,3 +192,19 @@ async def test_a_protocol_error_is_still_logged_as_a_warning(server_port, caplog
     await read_until_closed(server_port, b"*x\r\n")
 
     assert any("protocol error" in record.getMessage() for record in caplog.records)
+
+
+async def test_inline_commands_are_answered_like_resp_ones(server_port):
+    request = b'PING\r\nSET k "hello world"\r\nGET k\r\n'
+
+    await exchange(server_port, request, b"+PONG\r\n+OK\r\n$11\r\nhello world\r\n")
+
+
+async def test_blank_inline_lines_get_no_reply(server_port):
+    await exchange(server_port, b"\r\n  \r\n" + PING, b"+PONG\r\n")
+
+
+async def test_unbalanced_quotes_get_a_protocol_error_and_the_connection_is_closed(server_port):
+    reply = await read_until_closed(server_port, b'SET k "oops\r\n')
+
+    assert reply == b"-ERR Protocol error: unbalanced quotes in request\r\n"

@@ -4,6 +4,7 @@ import asyncio
 from typing import Final, NamedTuple
 
 from mini_redis.exceptions import ProtocolError
+from mini_redis.inline import split_inline
 from mini_redis.resp import CRLF
 
 MAX_ARGUMENTS: Final = 1024 * 1024
@@ -98,11 +99,27 @@ async def _read_length(
     >>> asyncio.run(demo_null(b"*-1\r\n"))
     0
     """
-    line = await _read_line(reader, header.too_long)
-    if line[:1] != header.prefix:
-        got = line[:1].decode(errors="replace")
-        raise ProtocolError(f"expected {header.prefix.decode()!r}, got {got!r}")
-    digits = line[1:]
+    prefix = await reader.readexactly(1)
+    if prefix != header.prefix:
+        raise ProtocolError(_expected(header, prefix))
+    return _length_from(await _read_line(reader, header.too_long), header, maximum, null)
+
+
+def _expected(header: _Header, got: bytes) -> str:
+    """The message for a header that starts with the wrong byte.
+
+    >>> _expected(BULK_HEADER, b"f")
+    "expected '$', got 'f'"
+    """
+    return f"expected {header.prefix.decode()!r}, got {got.decode(errors='replace')!r}"
+
+
+def _length_from(digits: bytes, header: _Header, maximum: int, null: bool) -> int:
+    """The number in a header whose prefix byte is already read.
+
+    >>> _length_from(b"12", ARRAY_HEADER, 100, null=False)
+    12
+    """
     if null and digits[:1] == b"-":
         magnitude = digits[1:]
         if magnitude.isdigit() and len(magnitude) <= MAX_LENGTH_DIGITS:
@@ -140,8 +157,33 @@ async def _read_bulk_string(reader: asyncio.StreamReader, max_length: int) -> by
     return payload[: -len(CRLF)]
 
 
+async def _read_inline(reader: asyncio.StreamReader, first: bytes) -> list[bytes]:
+    r"""Read the rest of an inline line (its first byte is already read) and split it.
+
+    >>> async def demo(data):
+    ...     reader = asyncio.StreamReader()
+    ...     reader.feed_data(data)
+    ...     first = await reader.readexactly(1)
+    ...     return await _read_inline(reader, first)
+    >>> asyncio.run(demo(b"PING hello\r\n"))
+    [b'PING', b'hello']
+    >>> asyncio.run(demo(b"\n"))
+    []
+    """
+    if first == b"\n":  # a blank line
+        return []
+    try:
+        rest = await reader.readuntil(b"\n")
+    except asyncio.LimitOverrunError:
+        raise ProtocolError("too big inline request") from None
+    return split_inline(first + rest[:-1])
+
+
 async def read_command(reader: asyncio.StreamReader) -> list[bytes] | None:
-    r"""Read one command (an array of bulk strings) and return its arguments.
+    r"""Read one command and return its arguments.
+
+    A command is an array of bulk strings, or an inline line such as `PING`
+    (what a person types into nc). A line that does not start with `*` is inline.
 
     Returns None once the client has disconnected. A command cut off by the
     disconnect is dropped, since nothing could be answered anyway.
@@ -161,9 +203,19 @@ async def read_command(reader: asyncio.StreamReader) -> list[bytes] | None:
 
     >>> asyncio.run(demo(b"*2\r\n$3\r\nGET\r\n$5\r\nab"))
     [None, None]
+
+    An inline command works the same way:
+
+    >>> asyncio.run(demo(b"PING\r\n"))
+    [[b'PING'], None]
     """
     try:
-        count = await _read_length(reader, ARRAY_HEADER, MAX_ARGUMENTS, null=True)
+        first = await reader.readexactly(1)
+        if first != ARRAY_HEADER.prefix:
+            return await _read_inline(reader, first)
+        count = _length_from(
+            await _read_line(reader, ARRAY_HEADER.too_long), ARRAY_HEADER, MAX_ARGUMENTS, null=True
+        )
         arguments = []
         remaining = MAX_COMMAND_BYTES
         for _ in range(count):
