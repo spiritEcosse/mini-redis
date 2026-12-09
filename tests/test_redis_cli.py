@@ -5,9 +5,7 @@ import shutil
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("redis-cli") is None, reason="redis-cli is not installed"
-)
+pytestmark = pytest.mark.skipif(shutil.which("redis-cli") is None, reason="redis-cli is not installed")
 
 TIMEOUT_SECONDS = 5
 

@@ -212,9 +212,7 @@ def test_expire_gives_an_existing_key_a_deadline(store, clock):
 
 
 @pytest.mark.parametrize(("first", "second", "still_there_at"), [(10, 100, 50), (100, 10, 5)])
-def test_expire_replaces_the_old_deadline_whether_longer_or_shorter(
-    store, clock, first, second, still_there_at
-):
+def test_expire_replaces_the_old_deadline_whether_longer_or_shorter(store, clock, first, second, still_there_at):
     store.set(b"k", b"v", expire_in=first)
 
     store.expire(b"k", second)

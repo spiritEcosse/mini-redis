@@ -128,8 +128,10 @@ def _read_double_quoted(line: bytes, position: int) -> tuple[bytes, int]:
     result = b""
     while position < len(line):
         char = line[position]
-        if char == _BACKSLASH and line[position + 1 : position + 2] == b"x" and _is_hex_pair(
-            line[position + 2 : position + 4]
+        if (
+            char == _BACKSLASH
+            and line[position + 1 : position + 2] == b"x"
+            and _is_hex_pair(line[position + 2 : position + 4])
         ):
             result += bytes([int(line[position + 2 : position + 4], 16)])
             position += 4

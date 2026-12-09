@@ -26,6 +26,7 @@ logger = logging.getLogger("mini_redis")
 
 ClientHandler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
 
+
 @contextlib.asynccontextmanager
 async def closing(writer: asyncio.StreamWriter) -> AsyncIterator[asyncio.StreamWriter]:
     try:
@@ -34,6 +35,7 @@ async def closing(writer: asyncio.StreamWriter) -> AsyncIterator[asyncio.StreamW
         writer.close()
         with contextlib.suppress(ConnectionError):
             await writer.wait_closed()
+
 
 async def send(writer: asyncio.StreamWriter, replies: list[bytes]) -> None:
     """Write the replies in one piece and wait for the client to keep up. Nothing to send is fine."""
@@ -55,7 +57,9 @@ def log_connection(handler: ClientHandler) -> ClientHandler:
             logger.warning("protocol error from %s: %s", peer, exc)
         finally:
             logger.info("client disconnected: %s", peer)
+
     return wrapper
+
 
 def client_handler(store: Store) -> ClientHandler:
     """Build the connection handler that runs every client's commands on this store."""
@@ -88,6 +92,7 @@ def client_handler(store: Store) -> ClientHandler:
                 await send(writer, replies)
 
     return handle_client
+
 
 async def serve_forever(
     store: Store,

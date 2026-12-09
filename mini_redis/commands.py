@@ -56,9 +56,7 @@ class CommandSpec:
 
     def __post_init__(self) -> None:
         if self.min_args < 0 or (self.max_args is not None and self.max_args < self.min_args):
-            raise ValueError(
-                f"impossible argument counts: min_args={self.min_args}, max_args={self.max_args}"
-            )
+            raise ValueError(f"impossible argument counts: min_args={self.min_args}, max_args={self.max_args}")
 
     def accepts(self, count: int) -> bool:
         """Is this many arguments (after the command name) within the bounds?

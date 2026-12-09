@@ -19,6 +19,7 @@ def _single_line(text: str) -> bytes:
     """
     return text.replace("\r", " ").replace("\n", " ").encode()
 
+
 def simple_string(text: str) -> Reply:
     r"""Encode a short status reply such as +OK or +PONG.
 
@@ -26,6 +27,7 @@ def simple_string(text: str) -> Reply:
     b'+OK\r\n'
     """
     return Reply(b"+" + _single_line(text) + CRLF)
+
 
 def error_reply(message: str, code: str = "ERR") -> Reply:
     r"""Encode an error reply; the code defaults to ERR.
@@ -36,6 +38,7 @@ def error_reply(message: str, code: str = "ERR") -> Reply:
     b'-WRONGTYPE wrong kind of value\r\n'
     """
     return Reply(b"-" + _single_line(f"{code} {message}") + CRLF)
+
 
 def integer(number: int) -> Reply:
     r"""Encode an integer reply.
@@ -52,6 +55,7 @@ def integer(number: int) -> Reply:
     b':1\r\n'
     """
     return Reply(b":" + str(int(number)).encode() + CRLF)
+
 
 def bulk_string(data: bytes | None) -> Reply:
     r"""None encodes as the null bulk string, which differs from an empty one.
@@ -73,6 +77,7 @@ def bulk_string(data: bytes | None) -> Reply:
     if data is None:
         return Reply(b"$-1" + CRLF)
     return Reply(b"$" + str(len(data)).encode() + CRLF + data + CRLF)
+
 
 def array(encoded_items: Iterable[Reply]) -> Reply:
     r"""Takes items that are already RESP-encoded.

@@ -1,7 +1,7 @@
 [project]
 name = "mini-redis"
 version = "0.1.0"
-requires-python = ">=3.15"
+requires-python = ">=3.13"
 dependencies = []
 
 [dependency-groups]
@@ -14,10 +14,12 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "mini_redis"]
-# __main__.py starts the server on import, so doctest collection must skip it
-addopts = "--doctest-modules --ignore=mini_redis/__main__.py"
+addopts = "--doctest-modules"
 asyncio_mode = "auto"  # async def tests and fixtures run without markers
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
 
 [tool.ruff.lint]
 select = [

@@ -315,9 +315,7 @@ def test_del_needs_at_least_one_key(store):
         (0, 1, 2, False),
     ],
 )
-def test_command_spec_accepts_only_argument_counts_within_its_bounds(
-    min_args, max_args, count, accepted
-):
+def test_command_spec_accepts_only_argument_counts_within_its_bounds(min_args, max_args, count, accepted):
     spec = CommandSpec(lambda store, args: b"", min_args=min_args, max_args=max_args)
 
     assert spec.accepts(count) is accepted
@@ -609,9 +607,7 @@ def test_lrange_of_a_string_is_a_wrongtype_error(store):
 def test_lrange_checks_the_numbers_before_the_type_like_real_redis(store):
     execute(store, [b"SET", b"k", b"v"])
 
-    assert execute(store, [b"LRANGE", b"k", b"a", b"1"]) == (
-        b"-ERR value is not an integer or out of range\r\n"
-    )
+    assert execute(store, [b"LRANGE", b"k", b"a", b"1"]) == (b"-ERR value is not an integer or out of range\r\n")
 
 
 @pytest.mark.parametrize("command", [[b"LRANGE"], [b"LRANGE", b"k", b"1"], [b"LRANGE", b"k", b"1", b"2", b"3"]])

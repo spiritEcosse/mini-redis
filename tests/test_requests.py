@@ -198,9 +198,7 @@ def test_expire_request_from_valid_arguments(seconds_text, seconds):
         (b"-9223372036854775808", BAD_EXPIRE_FOR_EXPIRE),
     ],
 )
-def test_expire_request_rejects_bad_seconds_with_the_same_errors_as_real_redis(
-    seconds_text, message
-):
+def test_expire_request_rejects_bad_seconds_with_the_same_errors_as_real_redis(seconds_text, message):
     with pytest.raises(CommandError) as error:
         ExpireRequest.from_arguments([b"k", seconds_text])
 
