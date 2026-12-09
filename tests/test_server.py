@@ -56,9 +56,7 @@ async def test_redis_cli_startup_commands_are_answered_and_the_connection_stays_
     await exchange(server_port, command_docs + bare_command + PING, b"*0\r\n*0\r\n+PONG\r\n")
 
 
-async def test_a_failing_command_gets_an_error_and_the_connection_stays_usable(
-    server_port, monkeypatch
-):
+async def test_a_failing_command_gets_an_error_and_the_connection_stays_usable(server_port, monkeypatch):
     def boom(store, args):
         raise RuntimeError("bug in the handler")
 
